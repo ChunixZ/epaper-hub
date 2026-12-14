@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+set(LEDGER "${CMAKE_CURRENT_SOURCE_DIR}/../../firmware-versions.json")
+set(ALLOCATOR "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/firmware.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LEDGER}" "${ALLOCATOR}")
+execute_process(COMMAND python3 "${ALLOCATOR}" current waveshare-154
+                OUTPUT_VARIABLE PROJECT_VER OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "Cannot read firmware allocation")
+endif()
+project(epaper_hub_v1)

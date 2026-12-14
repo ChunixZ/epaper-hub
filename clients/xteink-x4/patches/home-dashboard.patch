@@ -1,0 +1,189 @@
+--- a/src/activities/ActivityManager.h
++++ b/src/activities/ActivityManager.h
+@@ -18,7 +18,7 @@
+ class Activity;    // forward declaration
+ class RenderLock;  // forward declaration
+ 
+-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
++enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU, HUB_DASHBOARD };
+ 
+ /**
+  * ActivityManager
+--- a/src/activities/home/HomeActivity.h
++++ b/src/activities/home/HomeActivity.h
+@@ -22,6 +22,7 @@
+   // The home "library" slot (index 2) shows Plugins when any plugin is
+   // installed, otherwise OPDS. The index converters gate on its presence.
+   bool hasLibrarySlot() const { return hasPlugins || hasOpdsServers; }
++  bool hasHubDashboard() const;
+   bool hasContinueReading = false;
+   bool coverRendered = false;      // Track if cover has been rendered once
+   bool coverBufferStored = false;  // Track if cover buffer is stored
+@@ -39,7 +40,7 @@
+   const bool cleanInitialRefresh;
+ 
+   // Convert HomeMenuItem to menu index (used in onEnter)
+-  static int menuItemToIndex(HomeMenuItem item, bool hasOpdsUrl) {
++  static int menuItemToIndex(HomeMenuItem item, bool hasOpdsUrl, bool hasHub) {
+     int i = 0;
+     if (item == HomeMenuItem::FILE_BROWSER) return i;
+     ++i;
+@@ -50,17 +51,20 @@
+     if (item == HomeMenuItem::FILE_TRANSFER) return i;
+     ++i;
+     if (item == HomeMenuItem::SETTINGS_MENU) return i;
++    ++i;
++    if (hasHub && item == HomeMenuItem::HUB_DASHBOARD) return i;
+     return 0;
+   }
+ 
+   // Convert menu index to HomeMenuItem (used in loop)
+-  static HomeMenuItem indexToMenuItem(int idx, bool hasOpdsUrl) {
++  static HomeMenuItem indexToMenuItem(int idx, bool hasOpdsUrl, bool hasHub) {
+     int i = 0;
+     if (idx == i++) return HomeMenuItem::FILE_BROWSER;
+     if (idx == i++) return HomeMenuItem::LIBRARY;
+     if (hasOpdsUrl && idx == i++) return HomeMenuItem::OPDS_BROWSER;
+     if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
+-    if (idx == i) return HomeMenuItem::SETTINGS_MENU;
++    if (idx == i++) return HomeMenuItem::SETTINGS_MENU;
++    if (hasHub && idx == i) return HomeMenuItem::HUB_DASHBOARD;
+     return HomeMenuItem::NONE;
+   }
+   void onRecentBookSelected(const std::string& path);
+--- a/src/activities/home/HomeActivity.cpp
++++ b/src/activities/home/HomeActivity.cpp
+@@ -1,6 +1,7 @@
+ #include "HomeActivity.h"
+ 
+ #include <Bitmap.h>
++#include <BoardConfig.h>
+ #include <Epub.h>
+ #include <FsHelpers.h>
+ #include <GfxRenderer.h>
+@@ -19,6 +20,7 @@
+ 
+ #include "CrossPointSettings.h"
+ #include "CrossPointState.h"
++#include "HubDashboardActivity.h"
+ #include "HapticFeedback.h"
+ #include "MappedInputManager.h"
+ #include "OpdsServerStore.h"
+@@ -26,8 +28,10 @@
+ #include "components/UITheme.h"
+ #include "fontIds.h"
+ 
++bool HomeActivity::hasHubDashboard() const { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4; }
++
+ int HomeActivity::getMenuItemCount() const {
+-  int count = 4;  // File Browser, Library, File transfer, Settings
++  int count = hasHubDashboard() ? 5 : 4;
+   if (!recentBooks.empty()) {
+     count += recentBooks.size();
+   }
+@@ -246,11 +250,13 @@
+   if (coverGridUi) {
+     fillCoverGridFromLibrary();
+     resolveGridCoverPaths();
+-    coverGridUi->begin(recentBooks, hasLibrarySlot(), hasContinueReading);
++    coverGridUi->begin(recentBooks, hasLibrarySlot(), hasContinueReading, hasHubDashboard());
+   }
+ 
+   const auto base = static_cast<int>(recentBooks.size());
+-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, hasLibrarySlot());
++  selectorIndex = initialMenuItem == HomeMenuItem::NONE
++                      ? 0
++                      : base + menuItemToIndex(initialMenuItem, hasLibrarySlot(), hasHubDashboard());
+ 
+   // Trigger first update
+   requestUpdate();
+@@ -311,7 +317,7 @@
+       return;
+     }
+     const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
+-    switch (indexToMenuItem(menuIndex, hasLibrarySlot())) {
++    switch (indexToMenuItem(menuIndex, hasLibrarySlot(), hasHubDashboard())) {
+       case HomeMenuItem::FILE_BROWSER:
+         onFileBrowserOpen();
+         break;
+@@ -326,6 +332,9 @@
+         break;
+       case HomeMenuItem::SETTINGS_MENU:
+         onSettingsOpen();
++        break;
++      case HomeMenuItem::HUB_DASHBOARD:
++        activityManager.replaceActivity(std::make_unique<HubDashboardActivity>(renderer, mappedInput));
+         break;
+       default:
+         break;
+@@ -527,6 +536,10 @@
+   std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
+                                         tr(STR_SETTINGS_TITLE)};
+   std::vector<UIIcon> menuIcons = {Folder, Library, Transfer, Settings};
++  if (hasHubDashboard()) {
++    menuItems.push_back("ePaper Hub");
++    menuIcons.push_back(Wifi);
++  }
+ 
+   if (hasLibrarySlot()) {
+     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
+--- a/src/components/CoverGridHomeUi.h
++++ b/src/components/CoverGridHomeUi.h
+@@ -19,7 +19,7 @@
+   static constexpr int MAX_BOOKS = 1 + GRID_COLUMNS * GRID_ROWS;
+   static_assert(MAX_BOOKS <= HomeCoverCache::MAX_COVERS);
+   explicit CoverGridHomeUi(GfxRenderer& renderer);
+-  void begin(const std::vector<RecentBook>& books, bool hasOpds, bool hasContinueReading);
++  void begin(const std::vector<RecentBook>& books, bool hasOpds, bool hasContinueReading, bool hasHub);
+   void refreshCoverPaths();
+   void setSelection(int selection) { selected = selection; }
+   int selectedAction(const MappedInputManager& input);
+@@ -54,11 +54,12 @@
+   int progress = -1;
+   bool hasOpds = false;
+   bool hasContinueReading = false;
++  bool hasHub = false;
+   char progressText[12]{};
+   // Component styles and interaction tables stay off the render task's stack.
+   freeink::ui::BookCardProps card;
+   freeink::ui::CoverGridProps grid;
+   freeink::ui::Rect gridBounds{};
+   freeink::ui::TabBarProps tabs;
+-  std::array<freeink::ui::TabItem, 5> tabItems;
++  std::array<freeink::ui::TabItem, 6> tabItems;
+ };
+--- a/src/components/CoverGridHomeUi.cpp
++++ b/src/components/CoverGridHomeUi.cpp
+@@ -16,6 +16,7 @@
+ #include "icons/library.h"
+ #include "icons/settings2.h"
+ #include "icons/transfer.h"
++#include "icons/wifi.h"
+ #include "util/BookProgress.h"
+ 
+ namespace fui = freeink::ui;
+@@ -30,10 +31,11 @@
+ CoverGridHomeUi::CoverGridHomeUi(GfxRenderer& renderer)
+     : UiAppHost(renderer), coverCache(renderer), renderer(renderer) {}
+ 
+-void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, bool opds, bool continuing) {
++void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, bool opds, bool continuing, bool hub) {
+   books = &recent;
+   hasOpds = opds;
+   hasContinueReading = continuing;
++  hasHub = hub;
+   if (!recent.empty()) coverCache.begin();
+   resetUi();
+   app.on(SELECT, &CoverGridHomeUi::onAction, this);
+@@ -283,9 +285,9 @@
+ }
+ 
+ void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
+-  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
++  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon, WifiIcon};
+   int count = 0;
+-  for (int i = 0; i < 5; ++i) {
++  for (int i = 0; i < (hasHub ? 6 : 5); ++i) {
+     if (i == 2 && !hasOpds) continue;
+     auto& tab = tabItems[count];
+     tab.value = books->size() + count;

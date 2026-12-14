@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ePaper Hub · 树莓派 Web 网关 &amp; Kiosk 设计预览 (v0.9)</title>
+<style>
+  :root { --bg:#f6f5f0; --card:#fff; --ink:#141413; --mut:#64635d; --bdr:#dcdbd3; --acc:#e84a27; --ok:#16794f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; padding:20px 16px 48px; }
+  .wrap { max-width:1080px; margin:0 auto; }
+  .top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
+  .top h1 { margin:0; font-size:21px; letter-spacing:-.02em; }
+  .pill { display:inline-block; padding:6px 13px; border-radius:99px; border:1px solid var(--bdr); background:#fff; color:var(--ink); text-decoration:none; font-size:12.5px; font-weight:700; cursor:pointer; }
+  .pill.active { background:#141413; color:#fff; border-color:#141413; }
+  .browser { background:#fff; border:1px solid var(--bdr); border-radius:16px; overflow:hidden; box-shadow:0 12px 32px rgba(20,20,19,.07); }
+  .b-bar { background:#1e1e1c; color:#fff; padding:10px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .dots { display:flex; gap:6px; }
+  .dots span { width:10px; height:10px; border-radius:50%; background:#575650; }
+  .url { flex:1; max-width:440px; background:#2f2f2c; color:#d8d7cf; padding:4px 12px; border-radius:6px; font-family:ui-monospace,monospace; font-size:12px; }
+  .grid { display:grid; grid-template-columns:215px 1fr; min-height:540px; }
+  @media (max-width:760px) { .grid { grid-template-columns:1fr; } }
+  .side { background:#f8f7f3; border-right:1px solid var(--bdr); padding:14px 10px; }
+  .s-item { padding:8px 11px; border-radius:8px; font-size:13px; font-weight:600; color:var(--mut); cursor:pointer; margin-bottom:4px; transition:all .12s; }
+  .s-item:hover { background:#ecebe3; color:var(--ink); }
+  .s-item.active { background:#141413; color:#fff; }
+  .main { padding:18px 22px; }
+  .overview-top { display:grid; grid-template-columns:1fr 224px; gap:16px; margin-bottom:16px; align-items:start; }
+  @media (max-width:720px) { .overview-top { grid-template-columns:1fr; } }
+  .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:14px; }
+  @media (max-width:640px) { .cards { grid-template-columns:1fr; } }
+  .c { border:1px solid var(--bdr); border-radius:10px; padding:11px 13px; background:#faf9f5; }
+  .c .k { font-size:11px; color:var(--mut); }
+  .c .v { font-size:18px; font-weight:800; margin:2px 0; }
+  .epd-box { border:1px solid var(--bdr); border-radius:12px; padding:12px; background:#faf9f5; text-align:center; }
+  .epd-mini { width:180px; height:180px; margin:0 auto 8px; background:#1e1e1c; padding:6px; border-radius:10px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--bdr); }
+  th { font-size:11.5px; color:var(--mut); background:#faf9f5; }
+  .tag { font-size:11px; font-weight:700; padding:2px 8px; border-radius:99px; background:#e5f6ec; color:var(--ok); }
+  .tag.orange { background:#fdf0ec; color:var(--acc); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>ePaper Hub · 树莓派 Docker 网关 Web UI &amp; Kiosk 设计（v0.9）</h1>
+      <div style="color:var(--mut);font-size:13px;">部署地址 <code>http://epaper-hub.local:8080</code> · 单容器 FastAPI + SQLite WAL + 定时采集与媒体转换</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="pill active" id="vAdmin" onclick="setView('admin')">管理后台 (:8080)</button>
+      <button class="pill" id="vKiosk" onclick="setView('kiosk')">全屏电视看板 (/kiosk)</button>
+      <a class="pill" href="../../mockups/index.html">← 返回全平台总览</a>
+    </div>
+  </div>
+
+  <div class="browser">
+    <div class="b-bar">
+      <div class="dots"><span></span><span></span><span></span></div>
+      <div class="url" id="urlBar">http://epaper-hub.local:8080/</div>
+      <span style="font-size:11.5px;color:#7ee787;font-weight:700;">● 网关在线 v0.9</span>
+    </div>
+    <div id="stage"></div>
+  </div>
+</div>
+
+<script>
+const TABS = [
+  { id:"overview", label:"📊 概览 &amp; 实时预览" },
+  { id:"hosts",    label:"🖥️ 局域网主机监控" },
+  { id:"mijia",    label:"💡 小米米家设备" },
+  { id:"ai",       label:"🤖 AI 语音 &amp; 费用统计" },
+  { id:"media",    label:"📚 书库 / 字体 / 词典" },
+  { id:"ota",      label:"🚀 无线 OTA 固件发布" }
+];
+let curTab = "overview";
+
+const PANELS = {
+  overview: `
+    <div class="overview-top">
+      <div>
+        <div class="cards">
+          <div class="c"><div class="k">墨水屏室内环境</div><div class="v">24.3°C · 48%</div><div class="k">电量 86% · 充电中 ⚡</div></div>
+          <div class="c"><div class="k">当前激活 AI 模型</div><div class="v">gpt-6.1-terra</div><div class="k">本月 9次 · $0.0127</div></div>
+          <div class="c"><div class="k">托管 OTA 固件</div><div class="v">v0.9</div><div class="k">1359 KB · SHA256 已校验</div></div>
+        </div>
+        <table>
+          <thead><tr><th>局域网主机</th><th>CPU / 温度</th><th>内存 / 磁盘</th><th>Docker 容器</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr><td><b>树莓派本机 (epaper-hub.local)</b></td><td>12% · 46°C</td><td>38% · 41%</td><td>5/5 正常</td><td><span class="tag">在线</span></td></tr>
+            <tr><td><b>家庭 NAS / 软路由</b></td><td>8% · 42°C</td><td>54% · 62%</td><td>12/12 正常</td><td><span class="tag">在线</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="epd-box">
+        <div class="epd-mini">
+          <svg viewBox="0 0 200 200" width="168" height="168"><rect width="200" height="200" fill="#f2f2ec"/><rect width="200" height="19" fill="#141413"/><text x="5" y="13" fill="#fff" font-size="9" font-family="monospace">10:30 12/11 晴19°</text><text x="195" y="13" text-anchor="end" fill="#fff" font-size="9" font-family="monospace">WiFi ⚡86%</text><text x="100" y="79" text-anchor="middle" font-size="48" font-weight="900" font-family="monospace">10:30</text><rect x="10" y="92" width="180" height="2" fill="#141413"/><text x="100" y="122" text-anchor="middle" font-size="18" font-weight="800">24.3°C · 48%</text><circle cx="48" cy="151" r="8" fill="#141413"/><text x="64" y="156" font-size="14" font-weight="700">上海 晴 19°</text><rect x="0" y="178" width="200" height="22" fill="#141413"/><text x="100" y="193" text-anchor="middle" fill="#fff" font-size="10.5">2026-12-11 星期五</text></svg>
+        </div>
+        <div style="font-size:11.5px;font-weight:700;">1:1 实时模拟预览</div>
+        <div style="font-size:11px;color:var(--mut);">支持 Wi-Fi / BLE / 充电 ⚡ 切换</div>
+      </div>
+    </div>
+    <div style="padding:11px 14px;border:1px solid var(--bdr);border-radius:10px;background:#faf9f5;font-size:12.5px;">
+      <b>自动化定时任务（APScheduler）</b>：每 30s 采集主机 · 每 20m 更新天气 · 每 120s 米家防抖刷新（3 次连续失败才标离线）· 每日 00:05 生成农历撕页日历 · 每日 08:00 生成晨间早报 · 每日 03:30 清理 30 天前遥测。
+    </div>`,
+  hosts: `
+    <h3 style="margin:0 0 12px;">🖥️ 局域网 SSH 主机监控（对应墨水屏 2B / 2D）</h3>
+    <table>
+      <thead><tr><th>主机名称</th><th>IP 地址</th><th>温度 / CPU / 内存</th><th>Docker 健康</th><th>告警状态</th></tr></thead>
+      <tbody>
+        <tr><td><b>DietPi 树莓派</b></td><td>epaper-hub.local</td><td>34° CPU12% M38%</td><td>5/5 Running</td><td><span class="tag">正常</span></td></tr>
+        <tr><td><b>OpenWrt 软路由</b></td><td>192.0.2.20</td><td>41° CPU4% M22%</td><td>—</td><td><span class="tag">正常</span></td></tr>
+        <tr><td><b>Home NAS</b></td><td>192.0.2.21</td><td>43° CPU9% M54%</td><td>12/12 Running</td><td><span class="tag">正常</span></td></tr>
+      </tbody>
+    </table>`,
+  mijia: `
+    <h3 style="margin:0 0 12px;">💡 小米米家设备（在线优先固定按名排序 · 防抖重试）</h3>
+    <table>
+      <thead><tr><th>设备名称</th><th>状态</th><th>亮度 / 色温</th><th>同步至墨水屏 2C</th></tr></thead>
+      <tbody>
+        <tr><td><b>书桌台灯</b></td><td><span class="tag">在线 · 已开启</span></td><td>80% · 4000K</td><td>已勾选（支持语音 &amp; 小组件）</td></tr>
+        <tr><td><b>卧室床头灯</b></td><td><span class="tag">在线 · 已关闭</span></td><td>50% · 3200K</td><td>已勾选</td></tr>
+        <tr><td><b>智能排插</b></td><td><span class="tag">在线 · 24.5W</span></td><td>—</td><td>已勾选</td></tr>
+      </tbody>
+    </table>`,
+  ai: `
+    <h3 style="margin:0 0 12px;">🤖 AI 语音管线 &amp; 7 日费用统计（对应墨水屏 2A / iPhone AI 栏）</h3>
+    <div class="cards">
+      <div class="c"><div class="k">今日调用 / 费用</div><div class="v">9 次 · $0.013</div><div class="k">8,391 Tokens</div></div>
+      <div class="c"><div class="k">近 30 日累计</div><div class="v">42 次 · $0.086</div><div class="k">51,200 Tokens</div></div>
+      <div class="c"><div class="k">多轮记忆上下文</div><div class="v">4 轮 / 10m</div><div class="k">聚合 8317 · DeepSeek · OpenAI</div></div>
+    </div>`,
+  media: `
+    <h3 style="margin:0 0 12px;">📚 书库 / 8 套中文字体 / 3.2 万牛津词典 / 相框日历</h3>
+    <div class="cards">
+      <div class="c"><div class="k">电子书库</div><div class="v">16 本</div><div class="k">四大名著 + 双语名著 · 自动 UTF-8</div></div>
+      <div class="c"><div class="k">中文字体点阵</div><div class="v">8 套 .epf</div><div class="k">16 / 20 / 24px 全局可切</div></div>
+      <div class="c"><div class="k">离线词典与日历</div><div class="v">32,200 词</div><div class="k">8 大词库 + 每日农历/晨间早报</div></div>
+    </div>`,
+  ota: `
+    <h3 style="margin:0 0 12px;">🚀 双模无线 OTA 固件发布（Wi-Fi 15s / BLE+ZeroTier 60s）</h3>
+    <div class="cards">
+      <div class="c"><div class="k">当前托管版本</div><div class="v">v0.9</div><div class="k"><span class="tag orange">A/B 防变砖回滚</span></div></div>
+      <div class="c"><div class="k">固件体积</div><div class="v">1,359 KB</div><div class="k">单槽剩余 31% 空间</div></div>
+      <div class="c"><div class="k">校验机制</div><div class="v">SHA-256</div><div class="k">逐包确认写入 TF / OTA 分区</div></div>
+    </div>`
+};
+
+function renderAdmin() {
+  const side = TABS.map(t => `<div class="s-item ${t.id===curTab?'active':''}" onclick="setTab('${t.id}')">${t.label}</div>`).join("");
+  document.getElementById("stage").innerHTML = `<div class="grid"><div class="side">${side}</div><div class="main">${PANELS[curTab]}</div></div>`;
+}
+function setTab(id) { curTab = id; renderAdmin(); }
+
+const KIOSK_HTML = `
+<div style="background:#0d1117;color:#f0f6fc;padding:28px;min-height:540px;display:grid;grid-template-columns:1.1fr 1fr;gap:24px;align-items:center;">
+  <div>
+    <div style="font-size:13px;color:#8b949e;margin-bottom:6px;">2026-12-11 星期五 · 农历冬月初三</div>
+    <div style="font-size:84px;font-weight:900;font-family:monospace;line-height:1;letter-spacing:-3px;">11:30</div>
+    <div style="margin-top:18px;font-size:22px;font-weight:700;">室内 24.3°C · 48% &nbsp;|&nbsp; 上海 晴 19°C</div>
+    <div style="margin-top:14px;color:#7ee787;font-size:13px;">● 全部局域网主机正常 · 米家台灯 已开启 (80%)</div>
+  </div>
+  <div style="display:grid;gap:12px;">
+    <div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:16px;">
+      <div style="font-size:12px;color:#8b949e;">树莓派本机 · epaper-hub.local</div>
+      <div style="font-size:18px;font-weight:700;margin-top:4px;">34° CPU12% M38% · DK 5/5</div>
+    </div>
+    <div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:16px;">
+      <div style="font-size:12px;color:#8b949e;">AI 用量统计（gpt-6.1-terra）</div>
+      <div style="font-size:18px;font-weight:700;margin-top:4px;">本月 9 次调用 · 8,391 Tokens · $0.0127</div>
+    </div>
+  </div>
+</div>`;
+
+function setView(v) {
+  document.getElementById("vAdmin").classList.toggle("active", v === "admin");
+  document.getElementById("vKiosk").classList.toggle("active", v === "kiosk");
+  document.getElementById("urlBar").textContent = v === "admin" ? "http://epaper-hub.local:8080/" : "http://epaper-hub.local:8080/kiosk";
+  if (v === "admin") renderAdmin();
+  else document.getElementById("stage").innerHTML = KIOSK_HTML;
+}
+setView("admin");
+</script>
+</body>
+</html>

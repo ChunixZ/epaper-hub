@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ePaper Hub · 微雪 1.54 使用手册 / Waveshare 1.54 User Manual (v0.9)</title>
+<style>
+  :root {
+    --paper: #f6f5f0;
+    --surface: #ffffff;
+    --ink: #141413;
+    --muted: #64635d;
+    --hair: #dcdbd3;
+    --epd: #efefea;
+    --accent: #e84a27;
+    --accent-soft: #fdf0ec;
+    --led: #1fa85c;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 14.5px/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Inter", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── Top Navigation Bar (Screen Only) ── */
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    background: rgba(246, 245, 240, 0.92);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--hair);
+  }
+  .topbar-in {
+    max-width: 1040px; margin: 0 auto; padding: 12px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    font-weight: 800; font-size: 15px; letter-spacing: -0.02em;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+    display: inline-block;
+  }
+  .ver-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; font-weight: 700; color: var(--muted);
+    border: 1px solid var(--hair); border-radius: 99px; padding: 1px 8px;
+    background: var(--surface);
+  }
+  .nav { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 13px; }
+  .nav a { color: var(--muted); text-decoration: none; font-weight: 500; transition: color .15s; }
+  .nav a:hover { color: var(--ink); }
+  .actions { display: flex; align-items: center; gap: 8px; }
+  .btn {
+    border: 1px solid var(--ink); background: var(--surface); color: var(--ink);
+    border-radius: 99px; padding: 5px 13px; font-size: 12px; font-weight: 700;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    transition: all .15s;
+  }
+  .btn:hover { background: var(--ink); color: #fff; }
+  .btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-accent:hover { background: #cf3d1d; border-color: #cf3d1d; }
+
+  /* ── Page Container (4 A4 Sheets) ── */
+  .booklet { max-width: 1040px; margin: 0 auto; padding: 28px 24px 64px; }
+  .sheet {
+    background: var(--surface);
+    border: 1px solid var(--hair);
+    border-radius: 20px;
+    padding: 36px 40px;
+    margin-bottom: 26px;
+    box-shadow: 0 8px 30px rgba(20, 20, 19, 0.035);
+  }
+  @media (max-width: 760px) {
+    .booklet { padding: 16px 14px 48px; }
+    .sheet { padding: 22px 18px; border-radius: 16px; }
+  }
+
+  /* ── Section Header (Swiss Editorial Style) ── */
+  .sec-bar {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 14px;
+    padding-bottom: 14px; margin-bottom: 22px;
+    border-bottom: 1.5px solid var(--ink);
+  }
+  .sec-kicker {
+    display: flex; align-items: baseline; gap: 12px;
+  }
+  .sec-idx {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 26px; font-weight: 800; line-height: 1; color: var(--accent);
+    letter-spacing: -0.04em;
+  }
+  .sec-bar h2 {
+    margin: 0; font-size: 21px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.15;
+  }
+  .sec-sub {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+  }
+
+  /* ── Cover / Hero ── */
+  .hero-grid {
+    display: grid; grid-template-columns: 1.02fr 1.18fr; gap: 32px; align-items: center;
+    padding-bottom: 28px; border-bottom: 1px solid var(--hair); margin-bottom: 28px;
+  }
+  @media (max-width: 820px) { .hero-grid { grid-template-columns: 1fr; gap: 22px; } }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--accent); margin-bottom: 10px;
+  }
+  .hero-title {
+    margin: 0 0 12px; font-size: 36px; font-weight: 800;
+    line-height: 1.12; letter-spacing: -0.035em;
+  }
+  .hero-lead {
+    margin: 0 0 20px; font-size: 15px; color: var(--muted); line-height: 1.65;
+  }
+  .spec-strip {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
+  }
+  .spec-item {
+    border: 1px solid var(--hair); border-radius: 12px; padding: 10px 12px;
+    background: var(--paper);
+  }
+  .spec-item b { display: block; font-size: 13px; color: var(--ink); }
+  .spec-item span { font-size: 12px; color: var(--muted); }
+  .hero-art {
+    background: var(--paper); border: 1px solid var(--hair); border-radius: 16px;
+    padding: 16px 12px; display: flex; flex-direction: column; align-items: center;
+  }
+  .hero-art svg { max-width: 100%; height: auto; display: block; }
+  .art-caption {
+    margin-top: 8px; font-size: 11.5px; color: var(--muted); text-align: center;
+  }
+
+  /* ── 3-Step Visual Onboarding ── */
+  .steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  @media (max-width: 780px) { .steps-grid { grid-template-columns: 1fr; } }
+  .step-card {
+    border: 1px solid var(--hair); border-radius: 14px; overflow: hidden;
+    background: var(--surface); display: flex; flex-direction: column;
+  }
+  .step-illo {
+    background: var(--paper); border-bottom: 1px solid var(--hair);
+    padding: 14px; display: flex; justify-content: center; align-items: center; height: 132px;
+  }
+  .step-illo svg { max-width: 100%; max-height: 108px; height: auto; }
+  .step-body { padding: 14px 16px 16px; }
+  .step-num {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; font-weight: 800; color: var(--accent); letter-spacing: 0.06em;
+    margin-bottom: 4px; display: block;
+  }
+  .step-body h3 { margin: 0 0 6px; font-size: 15px; font-weight: 800; }
+  .step-body p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
+
+  /* ── Gestures (Page 2) ── */
+  .gesture-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
+  @media (max-width: 820px) { .gesture-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 480px) { .gesture-grid { grid-template-columns: 1fr; } }
+  .g-card {
+    border: 1px solid var(--hair); border-radius: 14px; padding: 14px;
+    background: var(--paper);
+  }
+  .g-card svg { width: 100%; height: auto; display: block; margin-bottom: 10px; }
+  .g-title { font-size: 14px; font-weight: 800; margin: 0 0 3px; display: flex; align-items: center; justify-content: space-between; }
+  .g-time {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px; font-weight: 700; color: var(--accent);
+  }
+  .g-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+
+  .global-key-bar {
+    background: var(--ink); color: #fff; border-radius: 14px;
+    padding: 16px 20px; margin-bottom: 18px;
+    display: grid; grid-template-columns: 155px repeat(3, 1fr); gap: 14px; align-items: center;
+  }
+  @media (max-width: 780px) { .global-key-bar { grid-template-columns: 1fr; gap: 10px; } }
+  .gk-head { font-weight: 800; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .gk-pill {
+    background: var(--accent); color: #fff; font-size: 11px; font-weight: 800;
+    padding: 2px 8px; border-radius: 6px; font-family: ui-monospace, monospace;
+  }
+  .gk-cell { border-left: 1px solid rgba(255,255,255,.18); padding-left: 14px; }
+  @media (max-width: 780px) { .gk-cell { border-left: none; border-top: 1px solid rgba(255,255,255,.16); padding: 8px 0 0; } }
+  .gk-cell small { display: block; font-size: 11px; color: #b8b7b0; margin-bottom: 2px; }
+  .gk-cell span { font-size: 13px; font-weight: 600; }
+
+  table.cheat { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.cheat th {
+    text-align: left; padding: 9px 10px; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted);
+    border-bottom: 1.5px solid var(--ink); background: var(--paper);
+  }
+  table.cheat td { padding: 9px 10px; border-bottom: 1px solid var(--hair); vertical-align: middle; }
+  table.cheat tr:last-child td { border-bottom: none; }
+  .m-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 20px; height: 20px; border-radius: 6px;
+    background: var(--ink); color: #fff;
+    font-family: ui-monospace, monospace; font-size: 11px; font-weight: 800; margin-right: 7px;
+  }
+
+  /* ── 7-Mode Visual Gallery (Page 3) ── */
+  .gallery-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  @media (max-width: 780px) { .gallery-grid { grid-template-columns: 1fr; } }
+  .mode-card {
+    border: 1px solid var(--hair); border-radius: 14px; padding: 14px;
+    background: var(--surface);
+    display: grid; grid-template-columns: 132px 1fr; gap: 15px; align-items: center;
+    break-inside: avoid;
+  }
+  @media (max-width: 460px) { .mode-card { grid-template-columns: 1fr; justify-items: center; } }
+  .epd-bezel {
+    width: 132px; height: 132px; border-radius: 12px; background: #1e1e1c; padding: 7px;
+    box-shadow: 0 5px 14px rgba(0,0,0,.11); flex-shrink: 0;
+  }
+  .epd-bezel svg { width: 100%; height: 100%; display: block; border-radius: 4px; }
+  .mode-meta { min-width: 0; }
+  .mode-tag {
+    display: inline-block; font-family: ui-monospace, monospace;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.06em;
+    color: var(--accent); background: var(--accent-soft);
+    padding: 2px 7px; border-radius: 99px; margin-bottom: 5px;
+  }
+  .mode-meta h3 { margin: 0 0 6px; font-size: 15.5px; font-weight: 800; letter-spacing: -0.015em; }
+  .mode-meta ul {
+    margin: 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--muted); line-height: 1.55;
+  }
+  .mode-meta li { position: relative; padding-left: 12px; margin-bottom: 3px; }
+  .mode-meta li::before {
+    content: ""; position: absolute; left: 0; top: 8px;
+    width: 4px; height: 4px; border-radius: 50%; background: var(--accent);
+  }
+  .mode-meta b { color: var(--ink); font-weight: 700; }
+
+  /* ── iPhone Companion & Tips (Page 4) ── */
+  .ios-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-bottom: 24px; }
+  @media (max-width: 760px) { .ios-grid { grid-template-columns: 1fr; } }
+  .ios-card {
+    border: 1px solid var(--hair); border-radius: 14px; padding: 16px;
+    background: var(--paper);
+    display: grid; grid-template-columns: 104px 1fr; gap: 16px; align-items: center;
+    break-inside: avoid;
+  }
+  .ios-illo {
+    background: var(--surface); border: 1px solid var(--hair); border-radius: 12px;
+    padding: 8px; display: flex; justify-content: center; align-items: center;
+  }
+  .ios-illo svg { width: 86px; height: auto; display: block; }
+  .ios-card h3 { margin: 0 0 5px; font-size: 15px; font-weight: 800; }
+  .ios-card p { margin: 0; font-size: 12.8px; color: var(--muted); line-height: 1.55; }
+
+  .tips-head {
+    font-size: 13px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--ink); margin: 0 0 12px; display: flex; align-items: center; gap: 8px;
+  }
+  .tips-head::before {
+    content: ""; width: 14px; height: 3px; background: var(--accent); display: inline-block;
+  }
+  .faq-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  @media (max-width: 720px) { .faq-grid { grid-template-columns: 1fr; } }
+  .faq-item {
+    border: 1px solid var(--hair); border-radius: 12px; padding: 13px 15px; background: var(--surface);
+  }
+  .faq-item h4 { margin: 0 0 4px; font-size: 13.5px; font-weight: 800; color: var(--ink); }
+  .faq-item p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+
+  .doc-footer {
+    margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--hair);
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+    font-size: 12px; color: var(--muted);
+  }
+  .doc-footer a { color: var(--ink); font-weight: 600; text-decoration: none; border-bottom: 1px dashed var(--muted); }
+
+  /* ── Bilingual Toggle ── */
+  [data-lang="en"] { display: none; }
+  body.en [data-lang="zh"] { display: none; }
+  body.en [data-lang="en"] { display: initial; }
+  body.en p[data-lang="en"], body.en div[data-lang="en"], body.en ul[data-lang="en"] { display: block; }
+
+  /* ── Precision A4 Print Layout (Exactly 4 Clean Sheets) ── */
+  @page {
+    size: A4 portrait;
+    margin: 10mm 11mm;
+  }
+  @media print {
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { background: #fff !important; font-size: 9.5pt; line-height: 1.48; }
+    .topbar, .no-print { display: none !important; }
+    .booklet { max-width: none; padding: 0; margin: 0; }
+    .sheet {
+      border: none; border-radius: 0; box-shadow: none;
+      padding: 0; margin: 0; background: #fff;
+      page-break-after: always; break-after: page;
+    }
+    .sheet:last-child { page-break-after: auto; break-after: auto; }
+    .sec-bar { margin-bottom: 14px; padding-bottom: 9px; }
+    .sec-idx { font-size: 20pt; }
+    .sec-bar h2 { font-size: 15pt; }
+    .hero-grid { gap: 18px; padding-bottom: 18px; margin-bottom: 18px; }
+    .hero-title { font-size: 24pt; }
+    .hero-lead { font-size: 10pt; margin-bottom: 12px; }
+    .hero-art { padding: 10px 8px; }
+    .step-illo { height: 104px; padding: 10px; }
+    .step-body { padding: 10px 12px 12px; }
+    .gesture-grid { gap: 10px; margin-bottom: 14px; }
+    .g-card { padding: 10px; }
+    .global-key-bar { padding: 12px 14px; margin-bottom: 14px; }
+    table.cheat td, table.cheat th { padding: 6.5px 8px; font-size: 9pt; }
+    .gallery-grid { gap: 10px; }
+    .mode-card { padding: 10px; gap: 11px; grid-template-columns: 112px 1fr; }
+    .epd-bezel { width: 112px; height: 112px; padding: 6px; box-shadow: none; }
+    .mode-meta h3 { font-size: 11pt; margin-bottom: 3px; }
+    .mode-meta ul { font-size: 8.6pt; line-height: 1.42; }
+    .ios-grid { gap: 12px; margin-bottom: 16px; }
+    .ios-card { padding: 11px; gap: 12px; }
+    .faq-grid { gap: 9px; }
+    .faq-item { padding: 9px 11px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>ePaper Hub · Waveshare 1.54</span>
+      <span class="ver-tag">v0.9</span>
+    </div>
+    <nav class="nav">
+      <a href="#overview"><span data-lang="zh">认识设备</span><span data-lang="en">Overview</span></a>
+      <a href="#start"><span data-lang="zh">三步上手</span><span data-lang="en">Quick Start</span></a>
+      <a href="#controls"><span data-lang="zh">按键手势</span><span data-lang="en">Controls</span></a>
+      <a href="#scenes"><span data-lang="zh">7 大场景</span><span data-lang="en">7 Scenes</span></a>
+      <a href="#companion"><span data-lang="zh">iPhone 伴侣</span><span data-lang="en">iPhone App</span></a>
+    </nav>
+    <div class="actions">
+      <button class="btn" onclick="toggleLang()">
+        <span data-lang="zh">EN</span><span data-lang="en">中文</span>
+      </button>
+      <button class="btn btn-accent" onclick="window.print()">
+        <span data-lang="zh">打印 / 存 PDF</span><span data-lang="en">Print / PDF</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="booklet">
+
+  <!-- ====================================================================== -->
+  <!-- SHEET 1: COVER · MEET YOUR DEVICE · 3-STEP QUICK START                 -->
+  <!-- ====================================================================== -->
+  <section class="sheet" id="overview">
+    <div class="hero-grid">
+      <div>
+        <div class="eyebrow">● <span data-lang="zh">桌面智能墨水屏 · 用户手册</span><span data-lang="en">SMART DESK E-PAPER · USER MANUAL</span></div>
+        <h1 class="hero-title">
+          <span data-lang="zh">把安静的纸感，<br>放回你的桌面。</span>
+          <span data-lang="en">Quiet paper calm,<br>back on your desk.</span>
+        </h1>
+        <p class="hero-lead" data-lang="zh">
+          ePaper Hub 是一台无蓝光、无打扰的 1.54 英寸掌心墨水屏。两颗侧键即可单手盲操，集时钟天气、AI 语音对讲、电子书、单词本、智能家居控灯与每日农历撕页画框于一身。
+        </p>
+        <p class="hero-lead" data-lang="en">
+          A serene 1.54-inch monochrome e-paper companion built for zero-glare focus. Two side buttons give instant access to desk clock, weather, voice AI, e-books, flashcards, smart-home controls, and a daily tear-off art calendar.
+        </p>
+        <div class="spec-strip">
+          <div class="spec-item">
+            <b><span data-lang="zh">护眼电子纸</span><span data-lang="en">Paper-Like Display</span></b>
+            <span><span data-lang="zh">日光清晰 · 断电画面常驻</span><span data-lang="en">Sunlight readable · Zero flicker</span></span>
+          </div>
+          <div class="spec-item">
+            <b><span data-lang="zh">两颗按键全掌控</span><span data-lang="en">Two-Button Control</span></b>
+            <span><span data-lang="zh">短按 / 双击 / 长按闪灯确认</span><span data-lang="en">Tap / Double / Hold with LED cue</span></span>
+          </div>
+          <div class="spec-item">
+            <b><span data-lang="zh">开口问 AI 控家电</span><span data-lang="en">Voice AI &amp; Home</span></b>
+            <span><span data-lang="zh">说完停顿自动发 · 喇叭播报</span><span data-lang="en">Speak &amp; pause to send · Spoken reply</span></span>
+          </div>
+          <div class="spec-item">
+            <b><span data-lang="zh">iPhone 随身伴侣</span><span data-lang="en">iPhone Companion</span></b>
+            <span><span data-lang="zh">0.5 秒传图 · 小组件 · 出门不断联</span><span data-lang="en">0.5s photo push · Widgets · BLE</span></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Precision Industrial Hardware Diagram -->
+      <div class="hero-art">
+        <svg viewBox="0 0 380 296" width="380" height="296" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <filter id="drop" x="-12%" y="-10%" width="124%" height="128%">
+              <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#141413" flood-opacity="0.12"/>
+            </filter>
+          </defs>
+
+          <!-- Subtle drafting crosshairs -->
+          <line x1="184" y1="30" x2="184" y2="270" stroke="#e4e3db" stroke-width="0.7" stroke-dasharray="3 3"/>
+
+          <!-- Device Outer Body -->
+          <rect x="100" y="42" width="168" height="194" rx="20" fill="#1d1d1b" filter="url(#drop)"/>
+          <rect x="106" y="48" width="156" height="182" rx="14" fill="#282825" stroke="#42423d" stroke-width="1"/>
+
+          <!-- TOP CENTER: Speaker Grille -->
+          <rect x="166" y="53" width="36" height="5" rx="2.5" fill="#121211" stroke="#575650" stroke-width="0.8"/>
+          <circle cx="172" cy="55.5" r="1.15" fill="#9a9990"/>
+          <circle cx="178" cy="55.5" r="1.15" fill="#9a9990"/>
+          <circle cx="184" cy="55.5" r="1.15" fill="#9a9990"/>
+          <circle cx="190" cy="55.5" r="1.15" fill="#9a9990"/>
+          <circle cx="196" cy="55.5" r="1.15" fill="#9a9990"/>
+
+          <!-- 1.54" E-Paper Screen -->
+          <rect x="118" y="66" width="132" height="132" rx="4" fill="#f1f1eb"/>
+          <rect x="118" y="66" width="132" height="15" fill="#141413"/>
+          <text x="123" y="76.5" fill="#fff" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">10:30 12/11</text>
+          <!-- Mini Wi-Fi + Battery -->
+          <path d="M210 76 a5 5 0 0 1 8 0 M212 74 a2.5 2.5 0 0 1 4 0" stroke="#fff" stroke-width="1.2" fill="none"/>
+          <rect x="223" y="70" width="13" height="7" rx="1" stroke="#fff" stroke-width="1" fill="none"/>
+          <rect x="236" y="72" width="2" height="3" fill="#fff"/>
+          <rect x="225" y="72" width="8" height="3" fill="#fff"/>
+          <text x="240" y="76" fill="#fff" font-family="ui-monospace,monospace" font-size="6.2">86%</text>
+          <!-- Clock Content -->
+          <text x="184" y="124" text-anchor="middle" fill="#141413" font-family="ui-monospace,monospace" font-size="36" font-weight="900" letter-spacing="-1">10:30</text>
+          <line x1="126" y1="136" x2="242" y2="136" stroke="#141413" stroke-width="1.5"/>
+          <text x="184" y="156" text-anchor="middle" fill="#141413" font-size="13" font-weight="800">24.3°C · 48%</text>
+          <circle cx="143" cy="175" r="4.8" fill="#141413"/>
+          <text x="154" y="179" fill="#141413" font-size="10" font-weight="700">上海 晴 19° (14~21°)</text>
+
+          <!-- BOTTOM LEFT: Green Status LED -->
+          <circle cx="130" cy="216" r="6" fill="#1fa85c" fill-opacity="0.24"/>
+          <circle cx="130" cy="216" r="3" fill="#1fa85c"/>
+
+          <!-- UPPER RIGHT EDGE: TF Card Slot -->
+          <rect x="265" y="56" width="5" height="30" rx="1.5" fill="#141413" stroke="#6d6c65" stroke-width="0.9"/>
+          <rect x="267" y="60" width="2" height="22" rx="0.8" fill="#9a9990"/>
+
+          <!-- RIGHT EDGE (Below TF): Upper & Lower Buttons -->
+          <rect x="268" y="108" width="6" height="24" rx="2" fill="#e84a27"/>
+          <rect x="268" y="150" width="6" height="24" rx="2" fill="#141413"/>
+
+          <!-- BOTTOM EDGE CENTER: USB-C + Dual Mics on Left & Right of USB-C -->
+          <rect x="169" y="234" width="30" height="5" rx="2" fill="#5e5d57"/>
+          <!-- Mic Left of USB-C -->
+          <circle cx="154" cy="236.5" r="3.6" fill="#141413" stroke="#e84a27" stroke-width="1.2"/>
+          <circle cx="154" cy="236.5" r="1.4" fill="#888"/>
+          <!-- Mic Right of USB-C -->
+          <circle cx="214" cy="236.5" r="3.6" fill="#141413" stroke="#e84a27" stroke-width="1.2"/>
+          <circle cx="214" cy="236.5" r="1.4" fill="#888"/>
+
+          <!-- ── CALLOUTS (Zero Overlap) ── -->
+          <!-- 1. Speaker (Top Center) -->
+          <line x1="184" y1="50" x2="184" y2="27" stroke="#141413" stroke-width="1.1"/>
+          <circle cx="184" cy="50" r="2" fill="#e84a27"/>
+          <text x="184" y="13" text-anchor="middle" font-size="10.5" font-weight="800" fill="#141413">喇叭 Speak</text>
+          <text x="184" y="24" text-anchor="middle" font-size="8.5" fill="#64635d">上方居中 · 语音播报</text>
+
+          <!-- 2. TF Slot (Upper Right) -->
+          <polyline points="271,71 285,64 294,64" fill="none" stroke="#141413" stroke-width="1.1"/>
+          <text x="298" y="62" font-size="10.5" font-weight="800" fill="#141413">TF 卡槽</text>
+          <text x="298" y="73" font-size="8.5" fill="#64635d">右上侧 · FAT32</text>
+
+          <!-- 3. Upper Button (BOOT) -->
+          <line x1="276" y1="120" x2="294" y2="120" stroke="#e84a27" stroke-width="1.2"/>
+          <text x="298" y="118" font-size="10.5" font-weight="800" fill="#e84a27">上键 (BOOT)</text>
+          <text x="298" y="129" font-size="8.5" fill="#64635d">翻页 / 确认 / 语音</text>
+
+          <!-- 4. Lower Button (PWR) -->
+          <line x1="276" y1="162" x2="294" y2="162" stroke="#141413" stroke-width="1.2"/>
+          <text x="298" y="160" font-size="10.5" font-weight="800" fill="#141413">下键 (PWR)</text>
+          <text x="298" y="171" font-size="8.5" fill="#64635d">切模式 / 设置 / 关机</text>
+
+          <!-- 5. Status LED (Bottom Left) -->
+          <line x1="123" y1="216" x2="86" y2="216" stroke="#1fa85c" stroke-width="1.1" stroke-dasharray="3 2"/>
+          <text x="82" y="214" text-anchor="end" font-size="10" font-weight="800" fill="#168046">LED 指示灯</text>
+          <text x="82" y="225" text-anchor="end" font-size="8.5" fill="#64635d">左下角 · 长按闪灯</text>
+
+          <!-- 6. Dual Mics flanking USB-C (Left & Right) -->
+          <polyline points="154,241 154,259 102,259" fill="none" stroke="#e84a27" stroke-width="1.1"/>
+          <text x="98" y="257" text-anchor="end" font-size="10" font-weight="800" fill="#e84a27">麦克风 Mic</text>
+          <text x="98" y="268" text-anchor="end" font-size="8.5" fill="#64635d">USB 左侧拾音口</text>
+
+          <polyline points="214,241 214,259 266,259" fill="none" stroke="#e84a27" stroke-width="1.1"/>
+          <text x="270" y="257" font-size="10" font-weight="800" fill="#e84a27">麦克风 Mic</text>
+          <text x="270" y="268" font-size="8.5" fill="#64635d">USB 右侧拾音口</text>
+
+          <!-- 7. USB-C Center Bottom -->
+          <line x1="184" y1="241" x2="184" y2="275" stroke="#64635d" stroke-width="1.1"/>
+          <text x="184" y="289" text-anchor="middle" font-size="9.5" font-weight="700" fill="#141413">USB-C 充电 / 供电口</text>
+        </svg>
+        <div class="art-caption">
+          <span data-lang="zh">机身正面与接口位置导览 · 喇叭(上中) · TF卡(右上) · 指示灯(左下) · 双麦克风(USB-C左右两侧)</span>
+          <span data-lang="en">Hardware layout · Speaker (top) · TF Slot (top-right) · LED (bottom-left) · Dual Mics flanking USB-C</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 01 · THREE-STEP QUICK START -->
+    <div id="start">
+      <div class="sec-bar">
+        <div class="sec-kicker">
+          <span class="sec-idx">01</span>
+          <h2><span data-lang="zh">三步开箱上手</span><span data-lang="en">Start in Three Steps</span></h2>
+        </div>
+        <span class="sec-sub">QUICK START</span>
+      </div>
+
+      <div class="steps-grid">
+        <!-- Step 1 -->
+        <div class="step-card">
+          <div class="step-illo">
+            <svg viewBox="0 0 220 108" width="220" height="108" xmlns="http://www.w3.org/2000/svg">
+              <!-- Mini Device Corner -->
+              <rect x="28" y="14" width="94" height="82" rx="12" fill="#fff" stroke="#141413" stroke-width="2"/>
+              <rect x="38" y="26" width="74" height="58" rx="4" fill="#efefea" stroke="#dcdbd3"/>
+              <text x="75" y="61" text-anchor="middle" font-family="ui-monospace,monospace" font-size="16" font-weight="900" fill="#141413">10:30</text>
+              <!-- Upper right TF slot -->
+              <rect x="120" y="24" width="5" height="20" rx="1" fill="#e84a27"/>
+              <!-- TF Card sliding in -->
+              <path d="M158 24 L182 24 L188 30 L188 46 L158 46 Z" fill="#141413"/>
+              <text x="172" y="39" text-anchor="middle" font-family="ui-monospace,monospace" font-size="8" font-weight="700" fill="#fff">TF</text>
+              <path d="M153 35 L133 35 M138 30 L133 35 L138 40" stroke="#e84a27" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+              <!-- Lower power button tap -->
+              <rect x="122" y="64" width="5" height="14" rx="1.5" fill="#141413"/>
+              <circle cx="144" cy="71" r="10" fill="none" stroke="#141413" stroke-width="1.5" stroke-dasharray="3 2"/>
+              <text x="164" y="75" font-size="10" font-weight="700" fill="#64635d">PWR 开机</text>
+            </svg>
+          </div>
+          <div class="step-body">
+            <span class="step-num">STEP 01</span>
+            <h3><span data-lang="zh">插卡并开机</span><span data-lang="en">Insert TF Card &amp; Power On</span></h3>
+            <p data-lang="zh">将 FAT32 格式 TF 卡插入<b>右侧上方卡槽</b>，短按<b>下键</b>点亮屏幕；插上底部 USB-C 线也会自动开机并亮起闪电图标。</p>
+            <p data-lang="en">Slide a FAT32 microSD card into the <b>top-right slot</b> and tap the <b>lower button</b>, or plug in USB-C to boot with a charging bolt.</p>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="step-card">
+          <div class="step-illo">
+            <svg viewBox="0 0 220 108" width="220" height="108" xmlns="http://www.w3.org/2000/svg">
+              <!-- Mini iPhone -->
+              <rect x="26" y="14" width="46" height="80" rx="10" fill="#fff" stroke="#141413" stroke-width="2"/>
+              <rect x="42" y="19" width="14" height="3" rx="1.5" fill="#141413"/>
+              <path d="M40 50 a12 12 0 0 1 18 0 M43 55 a7 7 0 0 1 12 0 M47 60 a2 2 0 0 1 4 0" stroke="#e84a27" stroke-width="2" stroke-linecap="round" fill="none"/>
+              <text x="49" y="77" text-anchor="middle" font-size="8" font-weight="700" fill="#141413">Wi-Fi ×5</text>
+              <!-- BLE Waves -->
+              <path d="M84 44 a14 14 0 0 1 0 20 M92 38 a22 22 0 0 1 0 32 M100 32 a30 30 0 0 1 0 44" stroke="#e84a27" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+              <!-- Mini ePaper -->
+              <rect x="122" y="20" width="72" height="72" rx="11" fill="#141413"/>
+              <rect x="130" y="28" width="56" height="52" rx="4" fill="#f1f1eb"/>
+              <circle cx="158" cy="54" r="13" fill="#e84a27"/>
+              <path d="M152 54 L156 58 L165 49" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </svg>
+          </div>
+          <div class="step-body">
+            <span class="step-num">STEP 02</span>
+            <h3><span data-lang="zh">手机靠近配 Wi-Fi</span><span data-lang="en">Pair &amp; Add Wi-Fi on iPhone</span></h3>
+            <p data-lang="zh">打开 iPhone 上的 <b>ePaper Hub</b> 自动连上蓝牙，在「设置 → 多 Wi-Fi 管理」填入家里或公司 Wi-Fi（最多 5 组），自动切换。</p>
+            <p data-lang="en">Open <b>ePaper Hub</b> on iPhone to auto-connect via Bluetooth. Add up to 5 Wi-Fi networks in Settings—the device switches automatically.</p>
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="step-card">
+          <div class="step-illo">
+            <svg viewBox="0 0 220 108" width="220" height="108" xmlns="http://www.w3.org/2000/svg">
+              <!-- Calendar Card -->
+              <rect x="24" y="16" width="66" height="76" rx="10" fill="#fff" stroke="#141413" stroke-width="2"/>
+              <rect x="24" y="16" width="66" height="18" rx="10" fill="#141413"/>
+              <rect x="24" y="26" width="66" height="8" fill="#141413"/>
+              <text x="57" y="29" text-anchor="middle" font-size="8" font-weight="700" fill="#fff">DEC 2026</text>
+              <text x="57" y="66" text-anchor="middle" font-family="ui-monospace,monospace" font-size="28" font-weight="900" fill="#141413">11</text>
+              <text x="57" y="82" text-anchor="middle" font-size="8" fill="#e84a27" font-weight="700">冬月初三</text>
+              <!-- Sync Arrow -->
+              <path d="M98 54 L118 54 M113 49 L118 54 L113 59" stroke="#e84a27" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+              <!-- Book + Widget -->
+              <rect x="128" y="18" width="68" height="32" rx="8" fill="#141413"/>
+              <text x="140" y="32" font-size="8.5" font-weight="700" fill="#fff">24.3°C · 48%</text>
+              <circle cx="182" cy="34" r="6" fill="#e84a27"/>
+              <text x="140" y="44" font-size="7.5" fill="#b8b7b0">桌面小组件 · 控灯</text>
+              <rect x="128" y="58" width="68" height="32" rx="8" fill="#fff" stroke="#141413" stroke-width="1.8"/>
+              <text x="162" y="73" text-anchor="middle" font-size="9" font-weight="800" fill="#141413">字体 · 书库</text>
+              <text x="162" y="84" text-anchor="middle" font-size="7.5" fill="#64635d">一键同步到卡</text>
+            </svg>
+          </div>
+          <div class="step-body">
+            <span class="step-num">STEP 03</span>
+            <h3><span data-lang="zh">同步内容 &amp; 设锁屏</span><span data-lang="en">Sync Content &amp; Lock Cover</span></h3>
+            <p data-lang="zh">在 App「遥控」点<b>同步资源</b>下载书库与词典；在设备设置中把自动锁屏设为<b>休眠即锁</b>，息屏即变身桌面艺术画框。</p>
+            <p data-lang="en">Tap <b>Sync</b> in the App to load books, fonts &amp; flashcards. Set AutoLock to <b>SLEEP</b> so your desk always displays art or a daily calendar.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SHEET 2: TWO-BUTTON GESTURES & QUICK CHEATSHEET                        -->
+  <!-- ====================================================================== -->
+  <section class="sheet" id="controls">
+    <div class="sec-bar">
+      <div class="sec-kicker">
+        <span class="sec-idx">02</span>
+        <h2><span data-lang="zh">两颗按键，全盘掌控</span><span data-lang="en">Two Buttons, Effortless Control</span></h2>
+      </div>
+      <span class="sec-sub">GESTURE LANGUAGE</span>
+    </div>
+
+    <!-- 4 Visual Timing & Gesture Cards -->
+    <div class="gesture-grid">
+      <!-- Short Press -->
+      <div class="g-card">
+        <svg viewBox="0 0 180 56" xmlns="http://www.w3.org/2000/svg">
+          <line x1="10" y1="32" x2="170" y2="32" stroke="#dcdbd3" stroke-width="2" stroke-linecap="round"/>
+          <rect x="24" y="21" width="32" height="22" rx="6" fill="#141413"/>
+          <circle cx="40" cy="11" r="3" fill="#e84a27"/>
+          <text x="68" y="36" font-family="ui-monospace,monospace" font-size="10" fill="#64635d">TAP</text>
+        </svg>
+        <div class="g-title">
+          <span><span data-lang="zh">短按</span><span data-lang="en">Short Press</span></span>
+          <span class="g-time">&lt; 0.3s</span>
+        </div>
+        <p class="g-desc" data-lang="zh">轻按即松：下键切模式，上键翻页、下移或开始说话。</p>
+        <p class="g-desc" data-lang="en">Quick tap: lower key switches mode; upper key turns page or speaks.</p>
+      </div>
+
+      <!-- Double Tap -->
+      <div class="g-card">
+        <svg viewBox="0 0 180 56" xmlns="http://www.w3.org/2000/svg">
+          <line x1="10" y1="32" x2="170" y2="32" stroke="#dcdbd3" stroke-width="2" stroke-linecap="round"/>
+          <rect x="20" y="21" width="26" height="22" rx="6" fill="#141413"/>
+          <rect x="56" y="21" width="26" height="22" rx="6" fill="#141413"/>
+          <circle cx="33" cy="11" r="3" fill="#e84a27"/>
+          <circle cx="69" cy="11" r="3" fill="#e84a27"/>
+          <text x="94" y="36" font-family="ui-monospace,monospace" font-size="10" fill="#64635d">×2</text>
+        </svg>
+        <div class="g-title">
+          <span><span data-lang="zh">双击</span><span data-lang="en">Double Tap</span></span>
+          <span class="g-time">连按 2 次</span>
+        </div>
+        <p class="g-desc" data-lang="zh">任意页面双击<b>下键</b>直达设置；双击<b>上键</b>切子页或回上一页。</p>
+        <p class="g-desc" data-lang="en">Double-tap <b>lower</b> for Settings; double-tap <b>upper</b> for subpage/back.</p>
+      </div>
+
+      <!-- Long Press -->
+      <div class="g-card">
+        <svg viewBox="0 0 180 56" xmlns="http://www.w3.org/2000/svg">
+          <line x1="10" y1="32" x2="170" y2="32" stroke="#dcdbd3" stroke-width="2" stroke-linecap="round"/>
+          <rect x="18" y="21" width="98" height="22" rx="6" fill="#141413"/>
+          <rect x="23" y="29" width="88" height="6" rx="3" fill="#e84a27"/>
+          <circle cx="136" cy="32" r="11" fill="#1fa85c" fill-opacity="0.22"/>
+          <circle cx="136" cy="32" r="5.5" fill="#1fa85c"/>
+          <text x="152" y="35" font-size="9.5" font-weight="700" fill="#168046">LED</text>
+        </svg>
+        <div class="g-title">
+          <span><span data-lang="zh">长按确认</span><span data-lang="en">Long Press</span></span>
+          <span class="g-time">0.5s / 0.8s</span>
+        </div>
+        <p class="g-desc" data-lang="zh">按住不放，看到左下角<b>绿灯闪烁</b>即确认生效，绝不误触。</p>
+        <p class="g-desc" data-lang="en">Hold until the bottom-left <b>green LED flashes</b> to confirm cleanly.</p>
+      </div>
+
+      <!-- Combo Press -->
+      <div class="g-card">
+        <svg viewBox="0 0 180 56" xmlns="http://www.w3.org/2000/svg">
+          <rect x="18" y="14" width="76" height="12" rx="4" fill="#e84a27"/>
+          <rect x="18" y="32" width="76" height="12" rx="4" fill="#141413"/>
+          <path d="M104 20 L114 29 L104 38" fill="none" stroke="#141413" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <!-- Lock icon -->
+          <rect x="128" y="26" width="22" height="17" rx="3" fill="#141413"/>
+          <path d="M133 26 V21 a6 6 0 0 1 12 0 V26" fill="none" stroke="#141413" stroke-width="2.2"/>
+          <circle cx="139" cy="34.5" r="2" fill="#fff"/>
+        </svg>
+        <div class="g-title">
+          <span><span data-lang="zh">双键同按</span><span data-lang="en">Both Keys</span></span>
+          <span class="g-time">0.5s</span>
+        </div>
+        <p class="g-desc" data-lang="zh">上下键同时按住半秒，立即轮换艺术壁纸并彻底关机省电。</p>
+        <p class="g-desc" data-lang="en">Hold both buttons for 0.5s to display your lock cover and power off.</p>
+      </div>
+    </div>
+
+    <!-- Global Lower Key Banner -->
+    <div class="global-key-bar">
+      <div class="gk-head">
+        <span class="gk-pill">PWR</span>
+        <span><span data-lang="zh">下键 · 全局通用</span><span data-lang="en">Lower Key · Global</span></span>
+      </div>
+      <div class="gk-cell">
+        <small><span data-lang="zh">短按</span><span data-lang="en">Short Press</span></small>
+        <span><span data-lang="zh">切换下一个模式</span><span data-lang="en">Next mode</span></span>
+      </div>
+      <div class="gk-cell">
+        <small><span data-lang="zh">双击</span><span data-lang="en">Double Tap</span></small>
+        <span><span data-lang="zh">一键进设置 / 再双击回时钟</span><span data-lang="en">Jump to Settings / Clock</span></span>
+      </div>
+      <div class="gk-cell">
+        <small><span data-lang="zh">长按 0.8 秒</span><span data-lang="en">Hold 0.8s</span></small>
+        <span><span data-lang="zh">返回时钟主界面</span><span data-lang="en">Return to the clock</span></span>
+      </div>
+    </div>
+
+    <!-- Compact Mode Cheat Sheet for Upper Key (BOOT) -->
+    <table class="cheat">
+      <thead>
+        <tr>
+          <th style="width:22%"><span data-lang="zh">当前场景（上键 BOOT 操作）</span><span data-lang="en">Scene (Upper Key / BOOT)</span></th>
+          <th style="width:26%"><span data-lang="zh">短按</span><span data-lang="en">Short Press</span></th>
+          <th style="width:26%"><span data-lang="zh">双击</span><span data-lang="en">Double Tap</span></th>
+          <th style="width:26%"><span data-lang="zh">长按（绿灯闪确认）</span><span data-lang="en">Long Press (LED Flash)</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="m-badge">1</span><b><span data-lang="zh">时钟天气</span><span data-lang="en">Clock &amp; Weather</span></b></td>
+          <td><span data-lang="zh">刷新室内温湿度与时间</span><span data-lang="en">Refresh indoor climate</span></td>
+          <td><span data-lang="zh">全屏刷新清除残影</span><span data-lang="en">Clean full refresh</span></td>
+          <td><span data-lang="zh">立即联网同步天气与日历</span><span data-lang="en">Sync weather &amp; calendar</span></td>
+        </tr>
+        <tr>
+          <td><span class="m-badge">2</span><b><span data-lang="zh">状态与控灯</span><span data-lang="en">Monitor &amp; Home</span></b></td>
+          <td><span data-lang="zh">切下一台主机 / 选米家设备</span><span data-lang="en">Next host / Select device</span></td>
+          <td><span data-lang="zh">轮切 <b>AI用量 / 主机 / 米家 / 总览</b></span><span data-lang="en">Cycle <b>AI / Host / Home / LAN</b></span></td>
+          <td><span data-lang="zh">直接开关选中的米家设备</span><span data-lang="en">Toggle selected Mi Home</span></td>
+        </tr>
+        <tr>
+          <td><span class="m-badge">3</span><b><span data-lang="zh">语音助手</span><span data-lang="en">Voice AI</span></b></td>
+          <td><span data-lang="zh">开始说话（停顿自动发送）</span><span data-lang="en">Start speaking (auto-send)</span></td>
+          <td><span data-lang="zh">长回复向下翻页</span><span data-lang="en">Paginate long reply</span></td>
+          <td><span data-lang="zh">按住说话，松手立即发送</span><span data-lang="en">Hold to talk, release to send</span></td>
+        </tr>
+        <tr>
+          <td><span class="m-badge">4</span><b><span data-lang="zh">电子书</span><span data-lang="en">E-Book</span></b></td>
+          <td><span data-lang="zh">书架下一本 / 阅读下一页</span><span data-lang="en">Next book / Next page</span></td>
+          <td><span data-lang="zh">书架打开书 / 阅读上一页</span><span data-lang="en">Open book / Prev page</span></td>
+          <td><span data-lang="zh">书架打开书 / 阅读回书架</span><span data-lang="en">Open book / Back to shelf</span></td>
+        </tr>
+        <tr>
+          <td><span class="m-badge">5</span><b><span data-lang="zh">背单词</span><span data-lang="en">Vocabulary</span></b></td>
+          <td><span data-lang="zh">揭晓释义 / 下一个单词</span><span data-lang="en">Reveal / Next word</span></td>
+          <td><span data-lang="zh">标为「已掌握」永久跳过</span><span data-lang="en">Mark mastered &amp; skip</span></td>
+          <td><span data-lang="zh">顶部喇叭朗读单词发音</span><span data-lang="en">Pronounce via speaker</span></td>
+        </tr>
+        <tr>
+          <td><span class="m-badge">6</span><b><span data-lang="zh">电子相框</span><span data-lang="en">Photo Frame</span></b></td>
+          <td><span data-lang="zh">切换下一张照片或日历</span><span data-lang="en">Next photo or calendar</span></td>
+          <td><span data-lang="zh">显示 / 隐藏角落时间</span><span data-lang="en">Toggle corner clock</span></td>
+          <td><span data-lang="zh">将当前画面设为待机封面</span><span data-lang="en">Set as standby cover</span></td>
+        </tr>
+        <tr>
+          <td><span class="m-badge">7</span><b><span data-lang="zh">系统设置</span><span data-lang="en">Settings</span></b></td>
+          <td><span data-lang="zh">光标向下移动一项</span><span data-lang="en">Move cursor down</span></td>
+          <td><span data-lang="zh">光标向上移动一项</span><span data-lang="en">Move cursor up</span></td>
+          <td><span data-lang="zh">进入子项 / 切换参数</span><span data-lang="en">Confirm / Cycle value</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SHEET 3: 7 DAILY SCENES + STANDBY ART GALLERY (1:1 E-PAPER VISUALS)    -->
+  <!-- ====================================================================== -->
+  <section class="sheet" id="scenes">
+    <div class="sec-bar">
+      <div class="sec-kicker">
+        <span class="sec-idx">03</span>
+        <h2><span data-lang="zh">7 大日常场景画廊</span><span data-lang="en">7 Everyday Scenes</span></h2>
+      </div>
+      <span class="sec-sub">1:1 SCREEN GALLERY</span>
+    </div>
+
+    <div class="gallery-grid">
+      <!-- Mode 1: Clock & Weather -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec"/>
+            <rect width="200" height="19" fill="#141413"/>
+            <text x="5" y="13" fill="#fff" font-size="9" font-family="ui-monospace,monospace" font-weight="700">10:30 12/11 晴19°</text>
+            <text x="195" y="13" text-anchor="end" fill="#fff" font-size="9" font-family="ui-monospace,monospace">⚡86%</text>
+            <text x="100" y="79" text-anchor="middle" font-size="50" font-weight="900" font-family="ui-monospace,monospace" fill="#141413">10:30</text>
+            <rect x="10" y="92" width="180" height="2" fill="#141413"/>
+            <text x="100" y="122" text-anchor="middle" font-size="18" font-weight="800" fill="#141413">24.3°C · 48%</text>
+            <circle cx="48" cy="151" r="8" fill="#141413"/>
+            <text x="64" y="156" font-size="14" font-weight="700" fill="#141413">上海 晴 19°</text>
+            <rect x="0" y="178" width="200" height="22" fill="#141413"/>
+            <text x="100" y="193" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">2026-12-11 星期五</text>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 01</span>
+          <h3><span data-lang="zh">时钟与天气</span><span data-lang="en">Clock &amp; Weather</span></h3>
+          <ul data-lang="zh">
+            <li>大号清晰时钟 + <b>实时室内温湿度</b>（插电自动温补）</li>
+            <li>室外天气图形与高低温，顶部常驻电量与充电闪电</li>
+            <li>家中设备出现异常时，底栏自动反白提醒</li>
+          </ul>
+          <ul data-lang="en">
+            <li>Bold desk clock + <b>live indoor temp &amp; humidity</b></li>
+            <li>Outdoor weather icon with battery &amp; charging bolt</li>
+            <li>High-contrast bottom strip alerts if a home device fails</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Mode 2: AI Usage & Smart Home -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec"/>
+            <rect width="200" height="19" fill="#141413"/>
+            <text x="5" y="13" fill="#fff" font-size="9" font-family="ui-monospace,monospace">10:30 2A AI用量</text>
+            <rect x="8" y="25" width="184" height="24" fill="#141413"/>
+            <text x="16" y="41" fill="#fff" font-size="12" font-family="ui-monospace,monospace" font-weight="700">DeepSeek / GPT</text>
+            <text x="10" y="76" font-size="14.5" font-weight="800" fill="#141413">今日 9次  $0.013</text>
+            <text x="10" y="96" font-size="11.5" font-family="ui-monospace,monospace" fill="#141413">TOK 8,391</text>
+            <rect x="10" y="109" width="180" height="2" fill="#141413"/>
+            <text x="10" y="135" font-size="14.5" font-weight="800" fill="#141413">本月 42次 $0.086</text>
+            <text x="10" y="155" font-size="11.5" font-family="ui-monospace,monospace" fill="#141413">TOK 51,200</text>
+            <rect x="0" y="178" width="200" height="22" fill="#141413"/>
+            <text x="100" y="193" text-anchor="middle" fill="#fff" font-size="10" font-family="ui-monospace,monospace" font-weight="700">双击上键: AI / 主机 / 米家 / 总览</text>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 02</span>
+          <h3><span data-lang="zh">AI 用量与米家控灯</span><span data-lang="en">AI Usage &amp; Smart Home</span></h3>
+          <ul data-lang="zh">
+            <li>默认展示<b>今日 / 本月 AI 调用与花费</b>，一目了然</li>
+            <li><b>双击上键</b>轮换：AI 用量 → 单机状态 → <b>米家设备</b> → 局域网总览</li>
+            <li>在米家页短按选台灯/插排，<b>长按直接开关</b></li>
+          </ul>
+          <ul data-lang="en">
+            <li>Opens to <b>today &amp; monthly AI calls and spend</b></li>
+            <li><b>Double-tap upper</b> to cycle AI → Host → <b>Mi Home</b> → LAN</li>
+            <li>Select a lamp or plug and <b>long-press</b> to toggle power</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Mode 3: Voice AI Assistant -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec"/>
+            <rect width="200" height="19" fill="#141413"/>
+            <text x="5" y="13" fill="#fff" font-size="9">10:30 语音助手</text>
+            <rect x="14" y="34" width="172" height="134" fill="none" stroke="#141413" stroke-width="2.2"/>
+            <text x="100" y="68" text-anchor="middle" font-size="14.5" font-weight="800" fill="#141413">短按上键开始说话</text>
+            <text x="100" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#141413">说完停顿自动发送</text>
+            <line x1="28" y1="114" x2="172" y2="114" stroke="#141413" stroke-width="1.5"/>
+            <text x="100" y="142" text-anchor="middle" font-size="13" font-weight="700" fill="#141413">问大模型 · 语音控米家</text>
+            <text x="100" y="188" text-anchor="middle" font-size="10.5" fill="#141413">支持连续多轮对话记忆</text>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 03</span>
+          <h3><span data-lang="zh">语音 AI 助手</span><span data-lang="en">Voice AI Assistant</span></h3>
+          <ul data-lang="zh">
+            <li><b>短按上键</b>对着底部麦克风自然说话，说完停顿 1.2 秒自动发送</li>
+            <li>顶部喇叭朗读回答并在屏幕展示，<b>支持多轮追问</b></li>
+            <li>直接说出「打开台灯」「调亮一点」即可声控米家</li>
+          </ul>
+          <ul data-lang="en">
+            <li><b>Tap upper</b> and speak naturally; a 1.2s pause sends automatically</li>
+            <li>Replies aloud from the top speaker and prints on screen</li>
+            <li>Say "Turn on desk lamp" to control smart home hands-free</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Mode 4: E-Book Reader -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec"/>
+            <rect width="200" height="19" fill="#141413"/>
+            <text x="5" y="13" fill="#fff" font-size="9">书架  1/16</text>
+            <rect x="0" y="23" width="192" height="34" fill="#141413"/>
+            <text x="8" y="45" fill="#fff" font-size="14" font-weight="700">红楼梦</text>
+            <text x="184" y="44" text-anchor="end" fill="#fff" font-size="11" font-family="ui-monospace,monospace">34%</text>
+            <text x="8" y="79" font-size="14" font-weight="700" fill="#141413">三国演义</text>
+            <text x="184" y="78" text-anchor="end" font-size="11" font-family="ui-monospace,monospace" fill="#141413">12%</text>
+            <line x1="4" y1="91" x2="188" y2="91" stroke="#141413"/>
+            <text x="8" y="115" font-size="14" font-weight="700" fill="#141413">小王子 (双语)</text>
+            <text x="184" y="114" text-anchor="end" font-size="11" font-family="ui-monospace,monospace" fill="#141413">68%</text>
+            <line x1="4" y1="127" x2="188" y2="127" stroke="#141413"/>
+            <text x="8" y="151" font-size="14" font-weight="700" fill="#141413">人类简史</text>
+            <text x="184" y="150" text-anchor="end" font-size="11" font-family="ui-monospace,monospace" fill="#141413">5%</text>
+            <rect x="195" y="25" width="4" height="44" fill="#141413"/>
+            <rect x="0" y="194" width="120" height="4" fill="#141413"/>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 04</span>
+          <h3><span data-lang="zh">掌上电子书</span><span data-lang="en">Pocket E-Book</span></h3>
+          <ul data-lang="zh">
+            <li>进入直达<b>书架列表</b>，自动高亮上次阅读书籍并显示进度 <b>%</b></li>
+            <li>离线阅读零耗网，支持 <b>8 套中文字体</b>与三档字号切换</li>
+            <li>可在 iPhone App 一键把 TXT / EPUB 电子书传进书架</li>
+          </ul>
+          <ul data-lang="en">
+            <li>Opens directly to your <b>bookshelf</b> with per-book progress <b>%</b></li>
+            <li>100% offline reading with <b>8 fonts</b> and 3 text sizes</li>
+            <li>Upload TXT or EPUB books straight from your iPhone Files</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Mode 5: Vocabulary Cards -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec"/>
+            <rect width="200" height="19" fill="#141413"/>
+            <text x="5" y="13" fill="#fff" font-size="9">背单词  12/400</text>
+            <text x="100" y="57" text-anchor="middle" font-size="22" font-weight="900" font-family="ui-monospace,monospace" fill="#141413">ephemeral</text>
+            <text x="100" y="75" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" fill="#141413">/ɪˈfemərəl/</text>
+            <rect x="10" y="85" width="180" height="2" fill="#141413"/>
+            <text x="10" y="112" font-size="13" font-weight="700" fill="#141413">adj. 短暂的；转瞬即逝的</text>
+            <text x="10" y="134" font-size="10.5" fill="#141413">长按朗读 · 双击标已掌握</text>
+            <rect x="8" y="158" width="88" height="32" fill="#141413"/>
+            <text x="52" y="179" text-anchor="middle" fill="#fff" font-size="13.5" font-weight="700">已掌握</text>
+            <rect x="104" y="158" width="88" height="32" fill="none" stroke="#141413" stroke-width="2"/>
+            <text x="148" y="179" text-anchor="middle" font-size="13.5" font-weight="700" fill="#141413">下一个</text>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 05</span>
+          <h3><span data-lang="zh">离线背单词</span><span data-lang="en">Vocab Flashcards</span></h3>
+          <ul data-lang="zh">
+            <li>内置 <b>8 大词库</b>（牛津 / 雅思 / 托福 / 四六级 / GRE 等）</li>
+            <li>短按先看词再翻释义，<b>长按由顶部喇叭朗读发音</b></li>
+            <li><b>双击上键</b>标为已掌握，之后自动跳过专注生词</li>
+          </ul>
+          <ul data-lang="en">
+            <li><b>8 built-in decks</b> (Oxford, IELTS, TOEFL, CET-4/6, GRE)</li>
+            <li>Short-press to reveal; <b>long-press</b> for spoken pronunciation</li>
+            <li><b>Double-tap</b> to mark mastered and skip permanently</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Mode 6: Photo Frame & Lunar Calendar -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec" stroke="#141413" stroke-width="3"/>
+            <rect width="200" height="30" fill="#141413"/>
+            <circle cx="18" cy="11" r="4" fill="#f2f2ec"/>
+            <circle cx="182" cy="11" r="4" fill="#f2f2ec"/>
+            <text x="100" y="20" text-anchor="middle" fill="#fff" font-size="13" font-weight="700">2026.12  星期五</text>
+            <text x="100" y="102" text-anchor="middle" font-size="68" font-weight="900" fill="#141413">11</text>
+            <text x="100" y="130" text-anchor="middle" font-size="13" font-weight="700" fill="#141413">冬月初三 · 丙午马年</text>
+            <rect x="12" y="142" width="176" height="2" fill="#141413"/>
+            <rect x="12" y="150" width="18" height="18" fill="#141413"/>
+            <text x="21" y="164" text-anchor="middle" fill="#fff" font-size="12">宜</text>
+            <text x="36" y="164" font-size="12" font-weight="700" fill="#141413">写代码 · 喝咖啡</text>
+            <rect x="12" y="172" width="18" height="18" fill="none" stroke="#141413"/>
+            <text x="21" y="186" text-anchor="middle" font-size="12" fill="#141413">忌</text>
+            <text x="36" y="186" font-size="12" fill="#141413">熬夜 · 忘充电</text>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 06</span>
+          <h3><span data-lang="zh">电子相框与撕页日历</span><span data-lang="en">Photo Frame &amp; Calendar</span></h3>
+          <ul data-lang="zh">
+            <li>满屏黑白纸感画框，支持<b>定时多图轮播</b>与相册直推</li>
+            <li>每日自动更新<b>农历撕页日历</b>与早间天气早报</li>
+            <li>看到喜欢的图，<b>长按上键</b>即可设为待机锁屏封面</li>
+          </ul>
+          <ul data-lang="en">
+            <li>Full-bleed monochrome gallery with scheduled slideshow</li>
+            <li>Auto-refreshed <b>daily lunar tear-off calendar</b> &amp; morning brief</li>
+            <li><b>Long-press upper</b> on any artwork to set as lock cover</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Mode 7: Settings -->
+      <div class="mode-card">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#f2f2ec"/>
+            <rect width="200" height="19" fill="#141413"/>
+            <text x="5" y="13" fill="#fff" font-size="9">系统设置  14/19</text>
+            <text x="8" y="44" font-size="13" font-weight="700" fill="#141413">自动休眠</text>
+            <rect x="142" y="30" width="44" height="18" rx="9" fill="none" stroke="#141413"/>
+            <text x="164" y="43" text-anchor="middle" font-size="11" fill="#141413">30秒</text>
+            <rect x="0" y="55" width="192" height="32" fill="#141413"/>
+            <text x="8" y="76" fill="#fff" font-size="13" font-weight="700">自动锁屏</text>
+            <rect x="124" y="62" width="62" height="18" rx="9" fill="#fff"/>
+            <text x="155" y="75" text-anchor="middle" font-size="11" font-weight="700" fill="#141413">休眠即锁</text>
+            <text x="8" y="110" font-size="13" font-weight="700" fill="#141413">语音音量</text>
+            <text x="164" y="110" text-anchor="middle" font-size="11" fill="#141413">70%</text>
+            <line x1="6" y1="122" x2="188" y2="122" stroke="#141413"/>
+            <text x="8" y="144" font-size="13" font-weight="700" fill="#141413">固件更新</text>
+            <rect x="146" y="130" width="40" height="18" rx="9" fill="#141413"/>
+            <text x="166" y="143" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">无线</text>
+            <text x="8" y="176" font-size="13" font-weight="700" fill="#141413">关于本机</text>
+            <text x="176" y="176" font-size="13" font-weight="700" fill="#141413">&gt;</text>
+            <rect x="195" y="112" width="4" height="36" fill="#141413"/>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">MODE 07</span>
+          <h3><span data-lang="zh">系统设置</span><span data-lang="en">Device Settings</span></h3>
+          <ul data-lang="zh">
+            <li>任意页面<b>双击下键</b>一步直达，再双击快速回到时钟</li>
+            <li>支持中英文、深色反色、屏幕旋转、字体词库与自动锁屏</li>
+            <li>调音量时自动播放提示音，支持<b>一键无线检查更新</b></li>
+          </ul>
+          <ul data-lang="en">
+            <li><b>Double-tap lower</b> from anywhere to jump straight here</li>
+            <li>Configure language, dark mode, rotation, fonts &amp; AutoLock</li>
+            <li>Plays a chime when adjusting volume; 1-tap wireless updates</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Bonus Card: Standby Lock Cover & Daily Art -->
+      <div class="mode-card" style="background: var(--paper);">
+        <div class="epd-bezel">
+          <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <rect width="200" height="200" fill="#141413"/>
+            <!-- Minimal Moon & Mountain 1-bit Art -->
+            <circle cx="144" cy="52" r="24" fill="#f2f2ec"/>
+            <circle cx="154" cy="46" r="20" fill="#141413"/>
+            <path d="M0 155 L58 96 L108 140 L146 108 L200 158 L200 200 L0 200 Z" fill="#f2f2ec"/>
+            <path d="M38 158 L82 118 L128 164 L200 164 L200 200 L0 200 L0 158 Z" fill="#141413" opacity="0.16"/>
+            <rect x="12" y="166" width="176" height="24" rx="4" fill="#141413"/>
+            <text x="100" y="182" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">休眠零耗电 · 画面常驻</text>
+          </svg>
+        </div>
+        <div class="mode-meta">
+          <span class="mode-tag">STANDBY</span>
+          <h3><span data-lang="zh">零耗电待机画框</span><span data-lang="en">Zero-Power Lock Art</span></h3>
+          <ul data-lang="zh">
+            <li>墨水屏断电后画面依然清晰保留，像一张真正的桌面明信片</li>
+            <li><b>双键同按 0.5 秒</b>随时切壁纸关机，或开启「休眠即锁」自动展示</li>
+            <li>也可从 iPhone 推送<b>每日早报 / 便签 / 访客 Wi-Fi 二维码</b>钉在屏幕上</li>
+          </ul>
+          <ul data-lang="en">
+            <li>Screen holds crisp artwork with zero battery drain while off</li>
+            <li><b>Hold both keys</b> anytime or enable AutoLock → SLEEP</li>
+            <li>Pin <b>notes, morning briefs, or Guest Wi-Fi QR codes</b> from iPhone</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SHEET 4: IPHONE COMPANION SCENARIOS & CARE TIPS                        -->
+  <!-- ====================================================================== -->
+  <section class="sheet" id="companion">
+    <div class="sec-bar">
+      <div class="sec-kicker">
+        <span class="sec-idx">04</span>
+        <h2><span data-lang="zh">搭配 iPhone 伴侣，更好用</span><span data-lang="en">Better Together with iPhone</span></h2>
+      </div>
+      <span class="sec-sub">COMPANION &amp; CARE</span>
+    </div>
+
+    <div class="ios-grid">
+      <!-- iOS Scenario 1: AI Tab -->
+      <div class="ios-card">
+        <div class="ios-illo">
+          <svg viewBox="0 0 86 112" xmlns="http://www.w3.org/2000/svg">
+            <rect x="6" y="4" width="74" height="104" rx="14" fill="#fff" stroke="#141413" stroke-width="2"/>
+            <rect x="30" y="10" width="26" height="4" rx="2" fill="#141413"/>
+            <rect x="14" y="22" width="46" height="16" rx="6" fill="#efefea"/>
+            <rect x="24" y="44" width="48" height="22" rx="6" fill="#141413"/>
+            <text x="48" y="58" text-anchor="middle" font-size="8" font-weight="700" fill="#fff">AI 回答</text>
+            <rect x="14" y="74" width="58" height="16" rx="8" fill="#e84a27"/>
+            <text x="43" y="85" text-anchor="middle" font-size="8" font-weight="800" fill="#fff">一键推屏 ↑</text>
+          </svg>
+        </div>
+        <div>
+          <h3><span data-lang="zh">独立 AI 对话 &amp; 一键推屏</span><span data-lang="en">AI Chat &amp; Pin to Screen</span></h3>
+          <p data-lang="zh">在 App「AI」栏直接语音或打字聊天、切换不同模型、查看近 7 天统计图表；把实用回答<b>一键推送到墨水屏</b>或钉成锁屏便签。</p>
+          <p data-lang="en">Chat by voice or text in the AI tab, switch models, check 7-day charts, and <b>push any answer straight to your desk screen</b>.</p>
+        </div>
+      </div>
+
+      <!-- iOS Scenario 2: Photo & Books -->
+      <div class="ios-card">
+        <div class="ios-illo">
+          <svg viewBox="0 0 86 112" xmlns="http://www.w3.org/2000/svg">
+            <rect x="6" y="4" width="74" height="104" rx="14" fill="#fff" stroke="#141413" stroke-width="2"/>
+            <rect x="14" y="20" width="58" height="44" rx="6" fill="#efefea" stroke="#141413" stroke-width="1.5"/>
+            <circle cx="30" cy="34" r="5" fill="#e84a27"/>
+            <path d="M16 62 L34 44 L48 56 L58 46 L70 62 Z" fill="#141413"/>
+            <rect x="14" y="72" width="27" height="20" rx="5" fill="#141413"/>
+            <text x="27.5" y="85" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">传图</text>
+            <rect x="45" y="72" width="27" height="20" rx="5" fill="#fff" stroke="#141413" stroke-width="1.5"/>
+            <text x="58.5" y="85" text-anchor="middle" font-size="7.5" font-weight="700" fill="#141413">传书</text>
+          </svg>
+        </div>
+        <div>
+          <h3><span data-lang="zh">0.5 秒相册直推 &amp; 无线传书</span><span data-lang="en">0.5s Photo &amp; E-Book Push</span></h3>
+          <p data-lang="zh">从相册挑一张照片自动转为高对比黑白版画，<b>半秒蓝牙直推上屏</b>；还能把剪贴板文字、访客 Wi-Fi 二维码或电子书一键发给设备。</p>
+          <p data-lang="en">Convert any photo into crisp 1-bit print art and beam it in <b>0.5 seconds</b>, or send sticky notes, Wi-Fi QR codes, and e-books.</p>
+        </div>
+      </div>
+
+      <!-- iOS Scenario 3: Widget & Siri -->
+      <div class="ios-card">
+        <div class="ios-illo">
+          <svg viewBox="0 0 86 112" xmlns="http://www.w3.org/2000/svg">
+            <rect x="6" y="4" width="74" height="104" rx="14" fill="#fff" stroke="#141413" stroke-width="2"/>
+            <rect x="13" y="20" width="60" height="36" rx="8" fill="#141413"/>
+            <text x="20" y="34" font-size="9" font-weight="800" fill="#fff">24.3°C</text>
+            <text x="20" y="47" font-size="7.5" fill="#b8b7b0">48% · 86%</text>
+            <circle cx="60" cy="38" r="7" fill="#e84a27"/>
+            <text x="60" y="41" text-anchor="middle" font-size="8" font-weight="800" fill="#fff">灯</text>
+            <!-- Siri wave -->
+            <path d="M18 82 Q30 68 43 82 T68 82" fill="none" stroke="#e84a27" stroke-width="2.2" stroke-linecap="round"/>
+            <text x="43" y="98" text-anchor="middle" font-size="8" font-weight="700" fill="#141413">Hey Siri</text>
+          </svg>
+        </div>
+        <div>
+          <h3><span data-lang="zh">桌面小组件 &amp; Siri 语音控</span><span data-lang="en">Widgets &amp; Siri Shortcuts</span></h3>
+          <p data-lang="zh">添加 iPhone 桌面小组件，不用打开 App 直接看温湿度并<b>点一下开关台灯</b>；还能对 Siri 说「用 ePaper Hub 锁屏 / 查温湿度 / 控米家」。</p>
+          <p data-lang="en">Add the Home Screen widget to check room climate and <b>toggle your lamp in one tap</b>, or trigger lock/status/notes hands-free with Siri.</p>
+        </div>
+      </div>
+
+      <!-- iOS Scenario 4: On the Go & Wireless Updates -->
+      <div class="ios-card">
+        <div class="ios-illo">
+          <svg viewBox="0 0 86 112" xmlns="http://www.w3.org/2000/svg">
+            <rect x="6" y="4" width="74" height="104" rx="14" fill="#fff" stroke="#141413" stroke-width="2"/>
+            <circle cx="43" cy="46" r="20" fill="#fdf0ec" stroke="#e84a27" stroke-width="1.8"/>
+            <path d="M43 34 V52 M36 45 L43 52 L50 45" stroke="#e84a27" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            <rect x="28" y="56" width="30" height="3" rx="1.5" fill="#141413"/>
+            <text x="43" y="84" text-anchor="middle" font-size="8.5" font-weight="800" fill="#141413">离家蓝牙不断联</text>
+            <text x="43" y="96" text-anchor="middle" font-size="7.5" fill="#64635d">Wi-Fi / 蓝牙升级</text>
+          </svg>
+        </div>
+        <div>
+          <h3><span data-lang="zh">出门随身不断联 &amp; 无线升级</span><span data-lang="en">Always Connected &amp; Wireless OTA</span></h3>
+          <p data-lang="zh">带出门没有家里 Wi-Fi 时，自动借由 iPhone 蓝牙中转继续问 AI、查天气；新版本发布后支持在家 <b>15 秒极速更新</b>或出门蓝牙离线安全升级。</p>
+          <p data-lang="en">Away from home Wi-Fi? iPhone silently relays AI &amp; weather over Bluetooth. Update wirelessly in 15s at home or over Bluetooth on the go.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Care Tips & Practical FAQ -->
+    <div class="tips-head"><span data-lang="zh">日常贴心小贴士</span><span data-lang="en">Everyday Tips &amp; Care</span></div>
+    <div class="faq-grid">
+      <div class="faq-item">
+        <h4><span data-lang="zh">如何控制休眠后切壁纸的时间？</span><span data-lang="en">How do I control the auto lock-screen cover?</span></h4>
+        <p data-lang="zh">进入「设置 → 自动锁屏」，可选<b>休眠即锁 / 1分 / 5分 / 15分 / 30分 / 60分</b>（默认 15 分钟自动切壁纸）；若希望桌面时钟永远常亮，选<b>关闭</b>即可。</p>
+        <p data-lang="en">Go to <b>Settings → AutoLock</b> and pick <b>SLEEP / 1m / 5m / 15m / 30m / 60m</b> (default 15m). Select <b>OFF</b> if you prefer the desk clock to stay on permanently.</p>
+      </div>
+      <div class="faq-item">
+        <h4><span data-lang="zh">语音模式怎么说话识别最准？</span><span data-lang="en">Best way to use Voice AI?</span></h4>
+        <p data-lang="zh">两个麦克风位于底部 <b>USB-C 接口左右两侧</b>。在模式 3 短按上键后自然开口，说完停顿约 1.2 秒系统会自动结束录音并回复。</p>
+        <p data-lang="en">Dual microphones sit on the <b>left and right of USB-C</b>. Tap upper key in Mode 3, speak naturally, and pause 1.2s for auto-send.</p>
+      </div>
+      <div class="faq-item">
+        <h4><span data-lang="zh">如何随时保持屏幕最干净清晰？</span><span data-lang="en">How to keep the screen crisp?</span></h4>
+        <p data-lang="zh">日常翻页采用无闪烁局部刷新；若觉得有轻微残影，在时钟页<b>双击上键</b>即可执行一次全刷洗屏，瞬间恢复印刷级黑白质感。</p>
+        <p data-lang="en">Everyday updates use flicker-free partial refresh. Double-tap the upper key in Clock mode anytime for a crisp full-screen refresh.</p>
+      </div>
+      <div class="faq-item">
+        <h4><span data-lang="zh">电池能用多久？如何最省电？</span><span data-lang="en">Battery life &amp; power saving</span></h4>
+        <p data-lang="zh">不操作时屏幕自动休眠零耗电；长时间外出建议<b>双键同按 0.5 秒</b>切到待机封面关机。日常放书桌可常接 USB-C 当作永久桌面时钟。</p>
+        <p data-lang="en">The display sleeps with near-zero draw when idle. Hold both keys to lock &amp; power off while traveling, or leave plugged in as a desk clock.</p>
+      </div>
+    </div>
+
+    <footer class="doc-footer">
+      <div><b>ePaper Hub</b> · v0.9</div>
+      <div class="no-print">
+        <a href="../../README.md"><span data-lang="zh">文档索引</span><span data-lang="en">Documentation</span></a> ·
+        <a href="../../architecture.md"><span data-lang="zh">系统架构</span><span data-lang="en">Architecture</span></a>
+      </div>
+    </footer>
+  </section>
+
+</main>
+
+<script>
+const SVG_EN_MAP = {
+  "上海 晴 19° (14~21°)": "Shanghai Sunny 19°",
+  "喇叭 Speak": "Speaker",
+  "上方居中 · 语音播报": "Top Center · Audio Out",
+  "TF 卡槽": "TF Slot",
+  "右上侧 · FAT32": "Top-Right · FAT32",
+  "上键 (BOOT)": "Upper (BOOT)",
+  "翻页 / 确认 / 语音": "Page / Confirm / Voice",
+  "下键 (PWR)": "Lower (PWR)",
+  "切模式 / 设置 / 关机": "Mode / Settings / Off",
+  "LED 指示灯": "Status LED",
+  "左下角 · 长按闪灯": "Bottom-Left · Hold Cue",
+  "麦克风 Mic": "Mic",
+  "USB 左侧拾音口": "Left of USB-C",
+  "USB 右侧拾音口": "Right of USB-C",
+  "USB-C 充电 / 供电口": "USB-C Charge / Power",
+  "PWR 开机": "PWR On",
+  "冬月初三": "Lunar 11/3",
+  "桌面小组件 · 控灯": "Widget · Lamp",
+  "字体 · 书库": "Fonts · Books",
+  "一键同步到卡": "1-Tap Sync",
+  "10:30 12/11 晴19°": "10:30 12/11 Sun 19°",
+  "上海 晴 19°": "Shanghai 19°",
+  "2026-12-11 星期五": "2026-12-11 Friday",
+  "10:30 2A AI用量": "10:30 2A AI Usage",
+  "今日 9次  $0.013": "Today 9x  $0.013",
+  "本月 42次 $0.086": "Month 42x $0.086",
+  "双击上键: AI / 主机 / 米家 / 总览": "DBL BOOT: AI / Host / Home / LAN",
+  "10:30 语音助手": "10:30 Voice AI",
+  "短按上键开始说话": "Tap BOOT to Speak",
+  "说完停顿自动发送": "Pause 1.2s to Send",
+  "问大模型 · 语音控米家": "Ask AI · Control Home",
+  "支持连续多轮对话记忆": "Multi-turn context ready",
+  "书架  1/16": "Bookshelf  1/16",
+  "红楼梦": "Dream of Red",
+  "三国演义": "Three Kingdoms",
+  "小王子 (双语)": "Little Prince",
+  "人类简史": "Sapiens",
+  "背单词  12/400": "Vocab  12/400",
+  "adj. 短暂的；转瞬即逝的": "adj. lasting a very short time",
+  "长按朗读 · 双击标已掌握": "Hold: Speak · Dbl: Mastered",
+  "已掌握": "Mastered",
+  "下一个": "Next",
+  "2026.12  星期五": "2026.12  Friday",
+  "冬月初三 · 丙午马年": "Lunar 11/3 · Year of Horse",
+  "宜": "DO",
+  "写代码 · 喝咖啡": "Code · Coffee",
+  "忌": "NO",
+  "熬夜 · 忘充电": "Late Night · Low Bat",
+  "系统设置  14/19": "Settings  14/19",
+  "自动休眠": "Auto Sleep",
+  "30秒": "30s",
+  "自动锁屏": "Auto Lock",
+  "休眠即锁": "On Sleep",
+  "语音音量": "Volume",
+  "固件更新": "Firmware",
+  "无线": "OTA",
+  "关于本机": "About",
+  "休眠零耗电 · 画面常驻": "Zero Power · Always Crisp",
+  "AI 回答": "AI Reply",
+  "一键推屏 ↑": "Push ↑",
+  "传图": "Photo",
+  "传书": "Book",
+  "灯": "Lamp",
+  "离家蓝牙不断联": "BLE Relay Ready",
+  "Wi-Fi / 蓝牙升级": "Wi-Fi / BLE OTA"
+};
+
+function applySvgLang(isEn) {
+  document.querySelectorAll("svg text").forEach(el => {
+    if (!el.dataset.zh) el.dataset.zh = el.textContent;
+    const zh = el.dataset.zh;
+    el.textContent = (isEn && SVG_EN_MAP[zh]) ? SVG_EN_MAP[zh] : zh;
+  });
+}
+
+function toggleLang() {
+  document.body.classList.toggle("en");
+  const isEn = document.body.classList.contains("en");
+  document.documentElement.lang = isEn ? "en" : "zh-CN";
+  applySvgLang(isEn);
+}
+</script>
+</body>
+</html>

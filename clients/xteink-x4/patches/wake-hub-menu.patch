@@ -1,0 +1,21 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -32,6 +32,7 @@
+ 
+ #include "CrossPointSettings.h"
+ #include "CrossPointState.h"
++#include "activities/home/HubDashboardActivity.h"
+ #include "KOReaderCredentialStore.h"
+ #include "LcpPassphraseStore.h"
+ #include "MappedInputManager.h"
+@@ -812,6 +813,10 @@
+     // through to the sleep-wake "resume reader" logic, which fires on stale
+     // openEpubPath + lastSleepFromReader from a prior session.
+     activityManager.goHome();
++  } else if (resume == BootResume::SplashlessWake && epaper_hub::usesHubOta() && !gpio.deviceIsX3() &&
++             !APP_STATE.lastSleepFromReader && !mappedInputManager.isPressed(MappedInputManager::Button::Back)) {
++    activityManager.replaceActivity(
++        std::make_unique<HubDashboardActivity>(renderer, mappedInputManager, needsWakeRefresh));
+   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
+              mappedInputManager.isPressed(MappedInputManager::Button::Back) || APP_STATE.readerActivityLoadCount > 0) {
+     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, or reader activity

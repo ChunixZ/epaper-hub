@@ -1,0 +1,26 @@
+services:
+  epaper-hub:
+    build: .
+    container_name: epaper-hub
+    restart: unless-stopped
+    ports:
+      - "${EPAPER_PORT:-8080}:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - EPAPER_DATA_DIR=/data
+    volumes:
+      - ./data:/data
+      - /proc:/host/proc:ro
+      - /sys/devices/virtual/thermal:/host/sys/class/thermal:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

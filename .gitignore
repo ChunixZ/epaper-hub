@@ -1,0 +1,47 @@
+# macOS & Xcode user state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+project.xcworkspace/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+
+# ESP-IDF / PlatformIO / Arduino build outputs
+build/
+/clients/waveshare-154/build_*/
+.pio/
+managed_components/
+sdkconfig.old
+*.bin
+*.elf
+*.map
+
+# Local secrets / Wi-Fi configs / backups
+*.env
+.env.*
+!.env.example
+secrets.h
+*.key
+*.pem
+!/clients/xteink-x4/ota-public-key.pem
+!/gateway/internal/hub/x4.pem
+*.p12
+*.mobileprovision
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
+/epaper-hub.json
+/clients/xteink-x4/epaper-hub.json
+backups/
+gateway/data/
+gateway/frontend/node_modules/
+gateway/frontend/dist/

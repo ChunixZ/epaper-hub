@@ -1,0 +1,29 @@
+name: Gateway
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python ../tools/check_docs.py
+      - run: python ../tools/firmware.py list && python ../tools/test_firmware.py
+      - run: cmp internal/hub/x4.pem ../clients/xteink-x4/ota-public-key.pem
+      - run: go test ./... && go vet ./...
+      - run: npm --prefix frontend ci && npm --prefix frontend run build
+      - run: pip install -r requirements.txt pyserial
+      - run: python ../tools/test_x4_usb.py
+      - run: PYTHONPATH=. python tests/compact.py && python tests/smoke.py
+      - run: docker build -t epaper-hub:test .

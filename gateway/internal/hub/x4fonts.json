@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "baseUrl": "https://github.com/crosspoint-reader/crosspoint-fonts/releases/download/sd-fonts-m1-b4/",
+  "scriptGroups": [
+    {
+      "tag": "chinese",
+      "label": "Chinese"
+    }
+  ],
+  "families": [
+    {
+      "name": "NotoSansSC",
+      "description": "Simplified Chinese sans-serif (Hei)",
+      "styles": [
+        "regular",
+        "bold"
+      ],
+      "scripts": [
+        "chinese"
+      ],
+      "files": [
+        {
+          "name": "NotoSansSC_14.cpfont",
+          "size": 10448914,
+          "crc32": 2608331025,
+          "sha256": "c286f5a796462852106471f8e23345277dbfe1d7f921e3bf378c26d55d66d7c0"
+        },
+        {
+          "name": "NotoSansSC_16.cpfont",
+          "size": 12809392,
+          "crc32": 1650681434,
+          "sha256": "c4b618d502f547e81ce8a9a40f0e2baeb8ed97371698da7737b95bff4cf6b884"
+        },
+        {
+          "name": "NotoSansSC_18.cpfont",
+          "size": 16033127,
+          "crc32": 2277480817,
+          "sha256": "de541f9606b5eb1eb419c6042cecd08e527297359cd3cbe6de39f1bfa2c4c50d"
+        }
+      ]
+    },
+    {
+      "name": "NotoSerifSC",
+      "description": "Simplified Chinese serif (Song)",
+      "styles": [
+        "regular",
+        "bold"
+      ],
+      "scripts": [
+        "chinese"
+      ],
+      "files": [
+        {
+          "name": "NotoSerifSC_14.cpfont",
+          "size": 10686930,
+          "crc32": 2976659593,
+          "sha256": "861d20cf1f37faf50c7fb9d9143b2b7a42211433cfa16dfc73dc78960dca46ef"
+        },
+        {
+          "name": "NotoSerifSC_16.cpfont",
+          "size": 13093762,
+          "crc32": 3745508234,
+          "sha256": "ff332d3b278900790c3678b0e18e4c46bd3ffe06332a2c16f964f681fedcb2d6"
+        },
+        {
+          "name": "NotoSerifSC_18.cpfont",
+          "size": 16440415,
+          "crc32": 1861110700,
+          "sha256": "0c0f23d8a530430780a671fa0258235e90d697c4953b503791b6ed22e031479c"
+        }
+      ]
+    },
+    {
+      "name": "WenKaiSC",
+      "description": "Simplified Chinese Kai (brush) style",
+      "styles": [
+        "regular",
+        "bold"
+      ],
+      "scripts": [
+        "chinese"
+      ],
+      "files": [
+        {
+          "name": "WenKaiSC_14.cpfont",
+          "size": 9356937,
+          "crc32": 2197856528,
+          "sha256": "e93c9522bebabbdc2892c5d185475c436085b2ac5fb5d7cd80b2fa537062407a"
+        },
+        {
+          "name": "WenKaiSC_16.cpfont",
+          "size": 11812617,
+          "crc32": 3850581728,
+          "sha256": "13c1096be2e42c47892bcfcc65470f3345bac082a94b6813fd05b7209351ae87"
+        },
+        {
+          "name": "WenKaiSC_18.cpfont",
+          "size": 15245153,
+          "crc32": 409217542,
+          "sha256": "b00a38e23eae7e8d9710a127bafa5ae44ec7009b6d806e4598d4b539823c47ea"
+        }
+      ]
+    }
+  ]
+}

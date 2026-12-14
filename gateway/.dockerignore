@@ -1,0 +1,10 @@
+data/
+firmware-src/
+__pycache__/
+*.pyc
+.git/
+frontend/node_modules/
+frontend/dist/
+.env
+.venv/
+.ruff_cache/

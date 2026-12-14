@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ePaper Hub · X4、微雪、iPhone 与网关界面预览</title>
+<style>
+  :root { --bg:#f6f5f0; --card:#fff; --ink:#141413; --mut:#64635d; --bdr:#dcdbd3; --acc:#e84a27; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; padding:40px 20px 64px; }
+  .wrap { max-width:980px; margin:0 auto; }
+  .eyebrow { display:inline-flex; align-items:center; gap:7px; font-family:ui-monospace,monospace; font-size:11px; font-weight:800; letter-spacing:.08em; color:var(--acc); text-transform:uppercase; margin-bottom:8px; }
+  h1 { margin:0 0 8px; font-size:30px; letter-spacing:-.03em; }
+  .sub { margin:0 0 28px; color:var(--mut); }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:18px; }
+  @media (max-width:720px) { .grid { grid-template-columns:1fr; } }
+  a.card {
+    display:block; text-decoration:none; color:inherit; background:var(--card);
+    border:1px solid var(--bdr); border-radius:16px; padding:22px 24px;
+    transition:transform .15s, border-color .15s, box-shadow .15s;
+  }
+  a.card:hover { transform:translateY(-2px); border-color:var(--ink); box-shadow:0 12px 28px rgba(20,20,19,.07); }
+  .tag { display:inline-block; font-family:ui-monospace,monospace; font-size:10.5px; font-weight:800; letter-spacing:.05em; padding:2px 9px; border-radius:99px; background:#141413; color:#fff; margin-bottom:10px; }
+  .tag.orange { background:var(--acc); }
+  h2 { margin:0 0 6px; font-size:18px; letter-spacing:-.015em; }
+  p { margin:0; color:var(--mut); font-size:13.5px; }
+  .foot { margin-top:24px; padding-top:14px; border-top:1px solid var(--bdr); font-size:12.5px; color:var(--mut); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+  .foot a { color:var(--ink); font-weight:600; text-decoration:none; border-bottom:1px dashed var(--mut); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">● EPAPER HUB · INTERFACE REVIEW</div>
+  <h1>X4、微雪、iPhone 与网关界面预览</h1>
+  <p class="sub">先查看四端交互提案。旧版模拟器和手册保留用于对照。</p>
+  <div class="grid">
+    <a class="card" href="ui-review.html">
+      <span class="tag orange">UI REVIEW · 12 STATES</span>
+      <h2>四端交互提案</h2>
+      <p>切换 X4 在线与缓存、微雪设置分组、iPhone 遥控回执及 Web 设备状态。仅使用示例数据。</p>
+    </a>
+    <a class="card" href="../products/waveshare-154/manual.html">
+      <span class="tag orange">PRINT-READY 4-PAGE MANUAL</span>
+      <h2>📖 微雪 1.54 中英双语图文使用手册</h2>
+      <p>4 页 A4 印刷级工业画册：含实机精准接口图（喇叭/TF/LED/USB两侧双麦）、3 步上手插画、两键手势、7 大场景画廊与 iPhone 玩法，全 SVG 图注联动中英切换。</p>
+    </a>
+    <a class="card" href="../products/waveshare-154/preview.html">
+      <span class="tag">ESP32-S3 E-PAPER</span>
+      <h2>🖥️ 墨水屏 200×200 固件交互模拟器</h2>
+      <p>1:1 像素级模拟 Waveshare 1.54" 黑白墨水屏，可点击体验 7 大模式（含 2A AI用量 / 2D 局域网）、19 项设置、中英切换与深色反色。</p>
+    </a>
+    <a class="card" href="../products/ios/preview.html">
+      <span class="tag">IPHONE SWIFTUI APP</span>
+      <h2>📱 iPhone 伴侣 App（4 Tab）+ 小组件设计</h2>
+      <p>交互预览「桥接 / 遥控 / AI 助手 / 设置」四大页面，含 iOS 17+ 桌面交互小组件与中文 Siri 快捷指令。</p>
+    </a>
+    <a class="card" href="../products/gateway/preview.html">
+      <span class="tag">RASPBERRY PI DOCKER</span>
+      <h2>🌐 树莓派 Web 网关后台 &amp; 全屏看板</h2>
+      <p>预览 <code>:8080</code> 响应式管理后台（含 200×200 实时预览与多栏切换）及 <code>/kiosk</code> 暗色全屏客厅看板界面。</p>
+    </a>
+  </div>
+  <div class="foot">
+    <span>ePaper Hub</span>
+    <span><a href="../README.md">文档索引</a> · <a href="../products/waveshare-154/hardware.md">微雪硬件档案</a></span>
+  </div>
+</div>
+</body>
+</html>

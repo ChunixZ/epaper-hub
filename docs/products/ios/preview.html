@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ePaper Hub · iOS 伴侣 App 设计预览 (v0.9)</title>
+<style>
+  :root {
+    --bg: #f2f2f7;
+    --card: #ffffff;
+    --ink: #111114;
+    --muted: #6e6e73;
+    --line: #e5e5ea;
+    --blue: #007aff;
+    --green: #34c759;
+    --red: #ff3b30;
+    --orange: #ff9500;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #ececf1; color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    padding: 24px 16px 56px;
+  }
+  .header {
+    max-width: 1120px; margin: 0 auto 22px; display: flex; justify-content: space-between;
+    align-items: center; flex-wrap: wrap; gap: 12px;
+  }
+  .header h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; }
+  .header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .btn-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab-pill {
+    border: 1px solid #d1d1d6; background: #fff; color: var(--ink);
+    border-radius: 99px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .tab-pill.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .layout {
+    max-width: 1120px; margin: 0 auto; display: grid;
+    grid-template-columns: 372px 1fr; gap: 28px; align-items: start;
+  }
+  @media (max-width: 880px) { .layout { grid-template-columns: 1fr; justify-items: center; } }
+
+  /* iPhone 16 Pro Realistic Frame */
+  .iphone {
+    width: 368px; height: 760px; border-radius: 52px; background: #1c1c1e;
+    padding: 12px; box-shadow: 0 24px 60px rgba(0,0,0,.22), inset 0 0 0 2px #3a3a3c;
+    position: relative;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 41px; background: var(--bg);
+    overflow: hidden; display: flex; flex-direction: column; position: relative;
+  }
+  .status {
+    height: 46px; padding: 12px 24px 0; display: flex; justify-content: space-between;
+    align-items: center; font-size: 13px; font-weight: 700; background: #fff; position: relative;
+  }
+  .island {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    width: 106px; height: 28px; border-radius: 16px; background: #000;
+  }
+  .nav-title {
+    background: #fff; padding: 4px 18px 10px; border-bottom: 0.5px solid var(--line);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .nav-title h2 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -.02em; }
+  .content { flex: 1; overflow-y: auto; padding: 12px 14px 16px; }
+  .sec-lbl { font-size: 11.5px; color: var(--muted); font-weight: 600; margin: 10px 0 6px 6px; text-transform: uppercase; }
+  .ios-card {
+    background: #fff; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.03);
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .row + .row { border-top: 0.5px solid var(--line); margin-top: 9px; padding-top: 9px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700;
+    padding: 3px 9px; border-radius: 99px; background: #eef4ff; color: var(--blue);
+  }
+  .chip.green { background: #e9f9ef; color: #198754; }
+  .chip.red { background: #ffeceb; color: var(--red); }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+  .metrics .v { font-size: 15px; font-weight: 800; }
+  .metrics .k { font-size: 10px; color: var(--muted); }
+  .tabbar {
+    height: 76px; background: rgba(255,255,255,.94); border-top: 0.5px solid var(--line);
+    display: grid; grid-template-columns: repeat(4, 1fr); padding: 8px 6px 20px;
+  }
+  .tb-item {
+    border: 0; background: none; display: flex; flex-direction: column; align-items: center;
+    gap: 3px; font-size: 10.5px; font-weight: 600; color: #8e8e93; cursor: pointer;
+  }
+  .tb-item.active { color: var(--blue); }
+  .tb-ico { font-size: 19px; line-height: 1; }
+
+  /* Chat Bubbles */
+  .bubble-u {
+    background: var(--blue); color: #fff; border-radius: 14px; padding: 8px 12px;
+    font-size: 12.5px; max-width: 82%; margin-left: auto; margin-bottom: 8px;
+  }
+  .bubble-a {
+    background: #fff; color: var(--ink); border-radius: 14px; padding: 9px 12px;
+    font-size: 12.5px; max-width: 88%; margin-bottom: 6px; border: 0.5px solid var(--line);
+  }
+  .bubble-acts { display: flex; gap: 10px; font-size: 10.5px; color: var(--muted); margin: 0 0 10px 4px; }
+  .chat-dock {
+    background: #fff; border-top: 0.5px solid var(--line); padding: 8px 10px;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .chat-in {
+    flex: 1; background: var(--bg); border-radius: 16px; padding: 7px 11px; font-size: 12px; color: var(--muted);
+  }
+
+  /* Right Spec Panel */
+  .spec-col { display: flex; flex-direction: column; gap: 16px; width: 100%; }
+  .panel {
+    background: #fff; border-radius: 18px; padding: 20px 22px; border: 1px solid #e2e2e8;
+    box-shadow: 0 4px 16px rgba(0,0,0,.03);
+  }
+  .panel h3 { margin: 0 0 10px; font-size: 16px; }
+  .panel ul { margin: 0; padding-left: 18px; color: #3a3a3c; font-size: 13.5px; }
+  .panel li { margin-bottom: 6px; }
+  .widgets-grid { display: grid; grid-template-columns: 155px 1fr; gap: 14px; align-items: stretch; }
+  @media (max-width: 560px) { .widgets-grid { grid-template-columns: 1fr; } }
+  .ios-widget {
+    border-radius: 22px; background: #fff; border: 1px solid #dedee4; padding: 14px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.06);
+  }
+  .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .mode-btn {
+    background: var(--bg); border-radius: 10px; padding: 7px 4px; text-align: center; font-size: 11px; font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div class="header">
+  <div>
+    <h1>ePaper Hub · iOS 伴侣 App 交互设计（v0.9 · 4 Tab 架构）</h1>
+    <p>原生 SwiftUI + CoreBluetooth + Charts + Speech + WidgetKit + AppIntents · 点击下方或手机底栏切换页面</p>
+  </div>
+  <div class="btn-bar">
+    <button class="tab-pill active" onclick="setTab(0)">1. 桥接</button>
+    <button class="tab-pill" onclick="setTab(1)">2. 遥控</button>
+    <button class="tab-pill" onclick="setTab(2)">3. AI 助手 (新)</button>
+    <button class="tab-pill" onclick="setTab(3)">4. 设置</button>
+    <a class="tab-pill" style="text-decoration:none" href="../../mockups/index.html">← 返回全平台总览</a>
+  </div>
+</div>
+
+<div class="layout">
+  <!-- Interactive iPhone Preview -->
+  <div class="iphone">
+    <div class="screen">
+      <div class="status">
+        <span>11:30</span>
+        <div class="island"></div>
+        <span>5G · 88%</span>
+      </div>
+      <div class="nav-title">
+        <h2 id="navTitle">ePaper Hub 桥接</h2>
+        <span class="chip green" id="navRight">● BLE 已连</span>
+      </div>
+      <div class="content" id="phoneBody"></div>
+      <div id="phoneDock"></div>
+      <div class="tabbar">
+        <button class="tb-item active" onclick="setTab(0)"><span class="tb-ico">📡</span>桥接</button>
+        <button class="tb-item" onclick="setTab(1)"><span class="tb-ico">🎛️</span>遥控</button>
+        <button class="tb-item" onclick="setTab(2)"><span class="tb-ico">✨</span>AI</button>
+        <button class="tb-item" onclick="setTab(3)"><span class="tb-ico">⚙️</span>设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right Panel: Specs + Widgets + Siri -->
+  <div class="spec-col">
+    <div class="panel" id="specCard"></div>
+
+    <div class="panel">
+      <h3>🧩 iOS 17+ 桌面交互小组件（WidgetKit）</h3>
+      <div class="widgets-grid">
+        <!-- Small Widget -->
+        <div class="ios-widget" style="display:flex;flex-direction:column;justify-content:space-between;min-height:152px;">
+          <div class="row">
+            <span style="background:#111;color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;">室内</span>
+            <span style="font-size:11px;color:#6e6e73;font-weight:700;">⚡ 86%</span>
+          </div>
+          <div style="font-size:36px;font-weight:900;letter-spacing:-1px;">24.3°</div>
+          <div class="row" style="font-size:11px;color:#6e6e73;">
+            <span>湿 48%</span>
+            <span>晴 19°</span>
+          </div>
+        </div>
+        <!-- Medium Interactive Widget -->
+        <div class="ios-widget" style="display:grid;grid-template-columns:1fr 1px 1.15fr;gap:12px;align-items:center;">
+          <div>
+            <div class="row" style="margin-bottom:6px;">
+              <span style="background:#111;color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;">ePaper Hub</span>
+              <span style="font-size:11px;color:#6e6e73;">86%</span>
+            </div>
+            <div style="font-size:34px;font-weight:900;letter-spacing:-1px;">24.3°</div>
+            <div style="font-size:11px;color:#6e6e73;">室内湿度 48%</div>
+          </div>
+          <div style="background:#e5e5ea;height:110px;"></div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div>
+              <div style="font-size:10px;color:#6e6e73;">室外天气</div>
+              <div style="font-size:14px;font-weight:800;">上海 晴 19°C</div>
+            </div>
+            <div>
+              <div style="font-size:10px;color:#6e6e73;">家庭主机</div>
+              <div style="font-size:11.5px;font-weight:700;">树莓派 12% · 46°C</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <span style="background:#eef4ff;color:#007aff;font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;">💡 台灯</span>
+              <span style="background:#f2f2f7;color:#111;font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;">↻ 刷新</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>🗣️ Siri 快捷指令（AppIntents · zh_CN）</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;">
+        <span class="chip">“用 ePaper Hub 锁屏”</span>
+        <span class="chip">“用 ePaper Hub 查家里温湿度”</span>
+        <span class="chip">“用 ePaper Hub 推便签”</span>
+        <span class="chip">“用 ePaper Hub 控米家”</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const TABS = [
+  {
+    title: "ePaper Hub 桥接", right: "● BLE 已连",
+    dock: "",
+    body: `
+      <div class="ios-card" style="background:#fff5f5;border:1px solid #ffd4d2;">
+        <div class="row">
+          <div><div style="font-size:11px;font-weight:800;color:#ff3b30;">⚠ 局域网主机异常告警</div><div style="font-size:12px;">DietPi 容器 4/5（已触发本地通知）</div></div>
+        </div>
+      </div>
+      <div class="sec-lbl">墨水屏实时遥测</div>
+      <div class="ios-card">
+        <div class="metrics">
+          <div><div class="k">充电中 ⚡</div><div class="v">86%</div><div class="k">4.19V</div></div>
+          <div><div class="k">室内</div><div class="v">24.3°</div><div class="k">湿 48%</div></div>
+          <div><div class="k">固件</div><div class="v">v0.9[A]</div><div class="k">自动回退</div></div>
+          <div><div class="k">信号</div><div class="v">-58</div><div class="k">dBm</div></div>
+        </div>
+      </div>
+      <div class="sec-lbl">室内环境趋势图 (24H / 7D)</div>
+      <div class="ios-card">
+        <svg viewBox="0 0 290 95" width="100%" height="95">
+          <defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff9500" stop-opacity="0.3"/><stop offset="100%" stop-color="#ff9500" stop-opacity="0"/></linearGradient></defs>
+          <path d="M10 68 Q55 60, 95 52 T185 38 T280 42 L280 86 L10 86 Z" fill="url(#g1)"/>
+          <path d="M10 68 Q55 60, 95 52 T185 38 T280 42" fill="none" stroke="#ff9500" stroke-width="2.5"/>
+          <text x="10" y="16" font-size="10" fill="#6e6e73">最高 25.1°C · 最低 22.8°C</text>
+        </svg>
+      </div>
+      <div class="sec-lbl">实时 ZeroTier 透明中转日志</div>
+      <div class="ios-card" style="font-size:11px;">
+        <div class="row"><span><b>GET</b> /api/v1/weather</span><span style="color:#34c759;font-weight:700;">200 · 84ms</span></div>
+        <div class="row"><span><b>GET</b> /api/v1/ota/firmware.bin</span><span style="color:#007aff;font-weight:700;">可靠传输</span></div>
+      </div>`,
+    spec: `<h3>Tab 1 · 桥接（BridgeView.swift）</h3><ul>
+      <li><b>BLE 5.0 后台透明中转</b>：锁屏保活（<code>bluetooth-central</code>），离家经 ZeroTier 转发全部 HTTP/语音/OTA 流量，>16KB 自动启用 <code>.withResponse</code> 逐包确认零丢包。</li>
+      <li><b>充电状态 &amp; 趋势图</b>：实时显示 <code>充电中 ⚡</code>、24h/7d 温湿度与电量 <code>SwiftUI Charts</code> 曲线。</li>
+      <li><b>主机异常本地推送</b>：检测服务器离线/高温/容器异常自动弹出 iOS 通知（15 分钟去重）。</li>
+    </ul>`
+  },
+  {
+    title: "随身遥控", right: "🔒 立即锁屏",
+    dock: "",
+    body: `
+      <div class="sec-lbl">远程模式 &amp; 快捷操作</div>
+      <div class="ios-card">
+        <div class="mode-grid" style="margin-bottom:8px;">
+          <div class="mode-btn">🕐 时钟</div><div class="mode-btn">💻 监控</div><div class="mode-btn">🎙️ 语音</div><div class="mode-btn">📖 阅读</div>
+          <div class="mode-btn">🔤 单词</div><div class="mode-btn">🖼️ 相框</div><div class="mode-btn">⚙️ 设置</div><div class="mode-btn" style="background:#eef4ff;color:#007aff;">↻ 同步</div>
+        </div>
+        <div class="row" style="gap:6px;">
+          <span class="chip" style="flex:1;justify-content:center;padding:6px;">⬇ 远程升级</span>
+          <span class="chip" style="flex:1;justify-content:center;padding:6px;">📚 传电子书</span>
+          <span class="chip" style="flex:1;justify-content:center;padding:6px;">📋 贴便签</span>
+        </div>
+      </div>
+      <div class="sec-lbl">每日农历日历 &amp; 晨间早报</div>
+      <div class="ios-card">
+        <div class="row">
+          <div style="width:66px;height:66px;border:1.5px solid #111;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#f2f2ec;">
+            <div style="background:#111;color:#fff;width:100%;text-align:center;font-size:8px;padding:1px;">2026.12</div>
+            <div style="font-size:24px;font-weight:900;line-height:1.1;">11</div>
+            <div style="font-size:8px;">冬月初三</div>
+          </div>
+          <div style="flex:1;">
+            <div style="font-weight:700;font-size:13px;">今日撕页日历 · 丙午马年</div>
+            <div style="font-size:11px;color:#6e6e73;margin:2px 0 6px;">宜 写代码 · 喝咖啡</div>
+            <div style="display:flex;gap:6px;">
+              <span style="background:#007aff;color:#fff;font-size:11px;font-weight:700;padding:4px 9px;border-radius:7px;">推送日历</span>
+              <span style="background:#f2f2f7;font-size:11px;font-weight:700;padding:4px 9px;border-radius:7px;">☀ 推早报</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="sec-lbl">小米米家快捷遥控（异步 0ms 响应）</div>
+      <div class="ios-card">
+        <div class="row">
+          <div><div style="font-weight:700;font-size:13px;">● 米家台灯 Pro</div><div style="font-size:11px;color:#6e6e73;">开 · 亮度 80% · 4000K</div></div>
+          <span class="chip green">ON</span>
+        </div>
+        <div class="row">
+          <div><div style="font-weight:700;font-size:13px;">● 米家智能插座 3</div><div style="font-size:11px;color:#6e6e73;">开 · 34.2W</div></div>
+          <span class="chip green">ON</span>
+        </div>
+      </div>`,
+    spec: `<h3>Tab 2 · 随身遥控（RemoteView.swift）</h3><ul>
+      <li><b>一键遥控与直传</b>：切换 7 模式、远程触发墨水屏「同步资源」与「无线 OTA」、iPhone「文件」直传 TXT/EPUB 电子书、剪贴板一键填便签。</li>
+      <li><b>每日农历日历 &amp; 晨间早报</b>：预览并 0.5 秒蓝牙推送上屏或设为锁屏封面。</li>
+      <li><b>相册 3 抖动直推 &amp; 访客 Wi-Fi 二维码 &amp; 极速米家控灯 &amp; 牛津查词</b>：支持 Atkinson/Floyd/漫画抖动、0.5 秒生成访客 Wi-Fi/名片二维码上屏、乐观异步控灯、3.2 万词牛津词典查词加生词。</li>
+    </ul>`
+  },
+  {
+    title: "AI 助手", right: "✎ 新对话",
+    dock: `<div class="chat-dock"><span style="font-size:22px;">🎙️</span><div class="chat-in">向 AI 提问、控米家或查主机...</div><span style="font-size:22px;color:#007aff;">⬆</span></div>`,
+    body: `
+      <div class="row" style="margin-bottom:8px;">
+        <span class="chip" style="background:#fff;color:#111;border:1px solid #d1d1d6;">✨ gpt-6.1-terra ▾</span>
+        <span class="chip">📊 今日 4次 · $0.013</span>
+      </div>
+      <div style="display:flex;gap:6px;overflow:hidden;margin-bottom:10px;">
+        <span class="chip" style="background:#fff;color:#111;">🏠 室内温湿度</span>
+        <span class="chip" style="background:#fff;color:#111;">🖥️ 主机状态</span>
+        <span class="chip" style="background:#fff;color:#111;">💡 开台灯</span>
+      </div>
+      <div class="bubble-u">帮我打开书房台灯，亮度调到 70%</div>
+      <div style="margin-bottom:4px;"><span class="chip green">🔧 台灯 -> 开</span></div>
+      <div class="bubble-a">已帮你打开书房台灯，并将亮度调整为 70%，色温保持 4000K 舒适护眼模式。</div>
+      <div class="bubble-acts"><span>🖥 推屏</span><span>📌 钉锁屏</span><span>🔊 朗读</span><span>📋 复制</span></div>
+      <div class="bubble-u">家里现在温度多少？</div>
+      <div style="margin-bottom:4px;"><span class="chip green">🔧 查询室内温湿度</span></div>
+      <div class="bubble-a">目前室内 24.3°C、湿度 48%，墨水屏电量 86%（充电中）。</div>
+      <div class="bubble-acts"><span>🖥 推屏</span><span>📌 钉锁屏</span><span>🔊 朗读</span><span>📋 复制</span></div>`,
+    spec: `<h3>Tab 3 · AI 助手（AIView.swift · 全新独立栏）</h3><ul>
+      <li><b>模型切换 &amp; 7 日费用图表</b>：顶部直接拉取并切换聚合 / DeepSeek / OpenAI 模型，点用量胶囊查看 7 天调用柱状图与按模型费用明细。</li>
+      <li><b>沉浸式多轮对话 + 语音对讲</b>：同步显示墨水屏与手机最近对话；支持 iPhone 原生麦克风语音输入、快捷指令气泡与「新对话」清空上下文。</li>
+      <li><b>与墨水屏联动</b>：每条回复可一键<code>推屏</code>、<code>钉到锁屏</code>、<code>iOS 朗读</code>，并支持开启「回复自动同步推至墨水屏」。</li>
+    </ul>`
+  },
+  {
+    title: "设置", right: "v0.9",
+    dock: "",
+    body: `
+      <div class="sec-lbl">多 Wi-Fi 列表管理（最多 5 组，自动切换）</div>
+      <div class="ios-card">
+        <div class="row">
+          <div><div style="font-weight:700;font-size:13px;">📶 Home_2.4G</div><div style="font-size:10.5px;color:#34c759;">当前连接 / 主网</div></div>
+          <span class="chip">首选</span>
+        </div>
+        <div class="row">
+          <div><div style="font-weight:700;font-size:13px;">📶 Office_WiFi</div><div style="font-size:10.5px;color:#6e6e73;">左滑删除 · 点击改密码</div></div>
+          <span style="font-size:11px;color:#007aff;font-weight:600;">置顶</span>
+        </div>
+        <div class="row">
+          <div><div style="font-weight:700;font-size:13px;">📶 iPhone_Hotspot</div></div>
+          <span style="font-size:11px;color:#007aff;font-weight:600;">置顶</span>
+        </div>
+      </div>
+      <div class="sec-lbl">固件无线 OTA 状态</div>
+      <div class="ios-card" style="font-size:12.5px;">
+        <div class="row"><span>树莓派已发布版本</span><b>v0.9</b></div>
+        <div class="row"><span>固件大小</span><span>1359.5 KB</span></div>
+      </div>
+      <div class="sec-lbl">关于伴侣 App</div>
+      <div class="ios-card" style="font-size:12.5px;">
+        <div class="row"><span>App 版本</span><span>v0.9 (SwiftUI Native)</span></div>
+      </div>`,
+    spec: `<h3>Tab 4 · 设置（SettingsView.swift）</h3><ul>
+      <li><b>多 Wi-Fi 蓝牙零热点管理</b>：实时读取墨水屏已存 5 组 Wi-Fi 名称（不回传明文密码），支持添加、点击改密码、置顶首选、左滑删除，0.2 秒写入 NVS。</li>
+      <li><b>树莓派网关 &amp; Keychain</b>：网关地址与 Device Token 安全存入 iOS Keychain；一键 Safari 直达 Web 后台。</li>
+      <li><b>OTA 版本查看</b>：展示树莓派最新固件版本与体积。</li>
+    </ul>`
+  }
+];
+
+function setTab(i) {
+  const t = TABS[i];
+  document.getElementById("navTitle").textContent = t.title;
+  document.getElementById("navRight").textContent = t.right;
+  document.getElementById("phoneBody").innerHTML = t.body;
+  document.getElementById("phoneDock").innerHTML = t.dock;
+  document.getElementById("specCard").innerHTML = t.spec;
+  document.querySelectorAll(".tab-pill").forEach((el, idx) => { if (idx < 4) el.classList.toggle("active", idx === i); });
+  document.querySelectorAll(".tb-item").forEach((el, idx) => el.classList.toggle("active", idx === i));
+}
+setTab(2); // Highlight new 4th AI Tab by default!
+</script>
+</body>
+</html>

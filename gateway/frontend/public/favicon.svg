@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="#0f172a"/>
+  <rect x="12" y="12" width="40" height="40" rx="4" fill="#ffffff"/>
+  <rect x="16" y="16" width="12" height="6" rx="1" fill="#0f172a"/>
+  <line x1="12" y1="25" x2="52" y2="25" stroke="#0f172a" stroke-width="2"/>
+  <text x="32" y="39" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="800" fill="#0f172a">eP</text>
+  <line x1="16" y1="45" x2="48" y2="45" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="56" cy="18" r="2.5" fill="#22c55e"/>
+</svg>

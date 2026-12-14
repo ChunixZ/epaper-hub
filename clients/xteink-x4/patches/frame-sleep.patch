@@ -1,0 +1,27 @@
+--- a/src/activities/boot_sleep/SleepActivity.cpp
++++ b/src/activities/boot_sleep/SleepActivity.cpp
+@@ -1,4 +1,5 @@
+ #include "SleepActivity.h"
++#include "activities/home/HubFrame.h"
+ 
+ #include <BitmapHelpers.h>
+ #include <BmpToBmpConverter.h>
+@@ -725,6 +726,18 @@
+       return renderCoverSleepScreen();
+     }
+     return renderTransparentCustomSleepScreen();
++  }
++
++  // Only an explicitly selected, locally verified picture can override
++  // ordinary sleep screens. Quick Resume and transparent modes take precedence.
++  const auto mode = epaper_hub::lockMode();
++  using LockMode = epaper_hub::LockMode;
++  if (mode == LockMode::Blank) return renderBlankSleepScreen();
++  if (mode == LockMode::Cover && APP_STATE.lastSleepFromReader) return renderCoverSleepScreen();
++  if ((mode == LockMode::Photo && epaper_hub::drawPinned(renderer)) ||
++      ((mode == LockMode::Shared || mode == LockMode::Cover) && epaper_hub::drawWallpaper(renderer))) {
++    renderer.displayBuffer(kSleepClean);
++    return;
+   }
+ 
+   // Show popup with reader orientation only when going to sleep from reader

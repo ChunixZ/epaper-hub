@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ePaper Hub · 四端界面评审</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f8f8f5;
+      color: #1d2422;
+      font:
+        15px/1.65 -apple-system,
+        BlinkMacSystemFont,
+        "PingFang SC",
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    main {
+      max-width: 1230px;
+      margin: auto;
+      padding: 18px 4vw 36px;
+    }
+    header,
+    nav,
+    .row,
+    .spread,
+    .options {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .spread,
+    header {
+      justify-content: space-between;
+    }
+    header {
+      padding-bottom: 15px;
+      border-bottom: 1px solid #d1d5cf;
+    }
+    header strong {
+      letter-spacing: -0.6px;
+      font-size: 20px;
+    }
+    header small {
+      color: #59635d;
+    }
+    .mark {
+      display: inline-block;
+      width: 25px;
+      height: 29px;
+      background: #182321;
+      box-shadow:
+        inset 0 0 0 2px #182321,
+        inset 0 0 0 5px #f8f8f5;
+      border-radius: 5px;
+    }
+    nav {
+      padding: 16px 0;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      border: 0;
+      background: transparent;
+      padding: 8px 15px;
+      border-radius: 7px;
+      font-size: 14px;
+      font-weight: 550;
+    }
+    button:hover {
+      background: #e7ebe6;
+    }
+    button[aria-pressed="true"] {
+      color: white;
+      background: #193f36;
+    }
+    button:focus-visible {
+      outline: 3px solid #dc6a38;
+      outline-offset: 2px;
+    }
+    article {
+      display: grid;
+      grid-template-columns: minmax(0, 1.52fr) minmax(300px, 1fr);
+      gap: clamp(24px, 4vw, 64px);
+      align-items: center;
+    }
+    #stage {
+      min-height: 668px;
+      display: grid;
+      place-items: center;
+      background-color: #e5e9e4;
+      background-image: radial-gradient(#b2bfb582 0.85px, transparent 0.85px);
+      background-size: 14px 14px;
+      border: 1px solid #d8ddd5;
+      border-radius: 16px;
+      padding: 20px;
+      overflow: hidden;
+    }
+    #stage > * {
+      grid-area: 1/1;
+    }
+    aside {
+      padding: 10px 0;
+    }
+    .eyebrow,
+    dt,
+    .num {
+      font:
+        600 12px/1.5 ui-monospace,
+        monospace;
+      letter-spacing: 1px;
+      color: #98502e;
+    }
+    h1 {
+      font-size: clamp(26px, 2.5vw, 34px);
+      letter-spacing: -1px;
+      line-height: 1.32;
+      margin: 12px 0;
+    }
+    p,
+    dd {
+      margin: 0;
+      color: #535e59;
+    }
+    dt {
+      margin-top: 21px;
+    }
+    dd {
+      margin-top: 5px;
+    }
+    .options {
+      margin: 20px 0;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .options button {
+      border: 1px solid #c7d1ca;
+      padding: 7px 11px;
+    }
+    #explain {
+      border-left: 3px solid #ad5733;
+      background: #f1ede5;
+      padding: 10px 14px;
+      min-height: 66px;
+      font-size: 14px;
+    }
+    footer {
+      margin-top: 22px;
+      color: #636961;
+      font-size: 13px;
+    }
+    a {
+      color: #235748;
+    }
+    hr {
+      margin: 0;
+      border: 0;
+      border-top: 1px solid #c3cdc6;
+    }
+    .frame {
+      border: 13px solid #202322;
+      border-radius: 20px;
+      box-shadow:
+        0 20px 36px -16px #102d2450,
+        0 0 0 1px #101211;
+      background: #202322;
+      color: black;
+    }
+    .paper {
+      background: #f8f9f3;
+      width: 348px;
+      height: 580px;
+      position: relative;
+      line-height: 1.35;
+      padding: 18px;
+      font-size: 14px;
+    }
+    .paper .top {
+      font-weight: 700;
+      font-size: 16px;
+      border-bottom: 2px solid;
+      padding-bottom: 9px;
+    }
+    .paper small {
+      font-size: 12px;
+    }
+    .paper .hero {
+      font-size: 57px;
+      font-weight: 700;
+      letter-spacing: -2px;
+      line-height: 1.1;
+    }
+    .paper .wx {
+      margin: 20px 0 15px;
+    }
+    .paper .stamp {
+      font-size: 14px;
+      line-height: 1.7;
+      text-align: right;
+    }
+    .paper .msg {
+      border: 1.5px solid black;
+      padding: 10px;
+      font-weight: bold;
+      line-height: 1.5;
+      margin: 12px 0 19px;
+    }
+    .ink {
+      background: black;
+      color: white;
+    }
+    .paper .line {
+      display: grid;
+      grid-template-columns: 1fr 69px 69px;
+      text-align: right;
+      padding: 10px 0;
+      border-bottom: 1px solid #111;
+      align-items: center;
+    }
+    .paper .line span:first-child {
+      text-align: left;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .metric i {
+      width: 52px;
+      display: block;
+      margin: 3px 0 0 auto;
+      border: 1px solid #111;
+      height: 5px;
+    }
+    .metric b {
+      background: black;
+      display: block;
+      height: 100%;
+    }
+    .hints {
+      border-top: 2px solid;
+      padding: 10px 0;
+      position: absolute;
+      bottom: 5px;
+      left: 18px;
+      right: 18px;
+      font-weight: 650;
+    }
+    .ws {
+      border-width: 22px;
+      border-radius: 24px;
+    }
+    .ws .paper {
+      width: 320px;
+      height: 320px;
+      padding: 10px;
+      font-size: 20px;
+    }
+    .ws .spread {
+      height: 44px;
+      padding: 0 8px;
+    }
+    .ws .caption {
+      height: 36px;
+      border-bottom: 2px solid;
+      font-size: 17px;
+    }
+    .ws .hints {
+      font-size: 16px;
+      left: 10px;
+      right: 10px;
+      padding: 5px 0;
+      height: 40px;
+    }
+    .phone {
+      width: 316px;
+      height: 630px;
+      overflow: hidden;
+      background: #f3f4f7;
+      border: 8px solid #202321;
+      box-shadow: 0 18px 38px -16px #102d2460;
+      border-radius: 40px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .phone h2,
+    .web h2 {
+      margin: 12px 0;
+      font-size: 24px;
+      letter-spacing: -0.6px;
+    }
+    .phone .island {
+      width: 90px;
+      height: 24px;
+      background: #161818;
+      border-radius: 24px;
+    }
+    .phone .bar {
+      font-weight: 650;
+      padding: 0 6px;
+      font-size: 12px;
+    }
+    .panel {
+      padding: 14px;
+      border-radius: 14px;
+      background: white;
+      margin-bottom: 12px;
+    }
+    .phone .panel .spread + .spread {
+      border-top: 1px solid #e4e5eb;
+      margin-top: 9px;
+      padding-top: 9px;
+    }
+    .phone .mute,
+    .web .mute {
+      color: #64706c;
+      font-size: 12px;
+    }
+    .phone .big {
+      font-size: 21px;
+      font-weight: 700;
+    }
+    .phone .blue {
+      color: #1765c9;
+    }
+    .phone .quick {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+      margin: 10px 0 14px;
+    }
+    .quick span {
+      background: white;
+      border-radius: 10px;
+      text-align: center;
+      padding: 12px 4px;
+      color: #155bb6;
+      font-weight: 600;
+    }
+    .phone .tabs {
+      margin: auto -14px -12px;
+      background: #fff;
+      padding: 12px 18px 20px;
+      border-top: 1px solid #d6dae0;
+    }
+    .web {
+      background: #f7f9fb;
+      border: 1px solid #b2c2be;
+      box-shadow: 0 20px 38px -24px #07372870;
+      border-radius: 12px;
+      padding: 18px;
+      width: 100%;
+      max-width: 610px;
+      min-width: 0;
+      font-size: 14px;
+    }
+    .web .panel {
+      border: 1px solid #dfe6e5;
+      border-radius: 9px;
+    }
+    .web .mast {
+      padding-bottom: 12px;
+      border-bottom: 1px solid #d3dadd;
+    }
+    .web h2 {
+      margin: 22px 0 14px;
+    }
+    .tag {
+      color: #195845;
+      background: #e1f3eb;
+      font-size: 12px;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-weight: 650;
+    }
+    .amber {
+      color: #864116;
+      background: #f9eddd;
+    }
+    .facts {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      padding-top: 14px;
+    }
+    .facts small {
+      display: block;
+      font-size: 12px;
+      color: #5c666b;
+    }
+    .facts b {
+      font-size: 17px;
+    }
+    .web .notice {
+      margin-top: 12px;
+      border-top: 1px solid #dfebe9;
+      padding-top: 10px;
+    }
+    .web strong {
+      font-size: 16px;
+    }
+    @media (max-width: 940px) {
+      article {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      aside {
+        grid-area: 1;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      #stage {
+        min-height: 0;
+        padding: 26px 12px;
+      }
+      nav {
+        gap: 0;
+      }
+      nav button {
+        padding: 7px 10px;
+      }
+      .options {
+        margin: 14px 0;
+      }
+      h1 {
+        margin: 7px 0;
+      }
+      dl {
+        margin: 0;
+      }
+      .web {
+        max-width: 680px;
+      }
+    }
+    @media (max-width: 540px) {
+      body {
+        font-size: 14px;
+      }
+      main {
+        padding: 12px;
+      }
+      header small {
+        font-size: 11px;
+      }
+      header strong {
+        font-size: 17px;
+      }
+      .row {
+        gap: 6px;
+      }
+      nav {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+      }
+      nav button {
+        font-size: 13px;
+        padding: 8px 0;
+      }
+      .options button {
+        font-size: 13px;
+        padding: 7px 9px;
+      }
+      article {
+        gap: 14px;
+      }
+      dl {
+        display: block;
+      }
+      dt {
+        margin-top: 13px;
+      }
+      .web {
+        padding: 10px;
+      }
+      .web .panel {
+        padding: 10px;
+      }
+      .web .spread {
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .facts b {
+        font-size: 15px;
+      }
+      .facts {
+        grid-template-columns: 1fr 1fr;
+      }
+      #stage {
+        padding: 18px 6px;
+      }
+      .frame,
+      .phone {
+        zoom: min(1, calc((100vw - 48px) / 374px));
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <div class="row"><i class="mark"></i><strong>ePaper Hub</strong></div>
+      <small>界面评审　/　离线交互原型</small>
+    </header>
+    <nav aria-label="查看不同终端"></nav>
+    <article>
+      <div id="stage" aria-live="polite"></div>
+      <aside>
+        <div class="eyebrow"></div>
+        <h1></h1>
+        <p id="why"></p>
+        <div class="options" aria-label="切换示例状态"></div>
+        <div id="explain"></div>
+        <dl>
+          <div>
+            <dt>01　当前观察</dt>
+            <dd id="issue"></dd>
+          </div>
+          <div>
+            <dt>02　如何验收</dt>
+            <dd id="check"></dd>
+          </div>
+        </dl>
+      </aside>
+    </article>
+    <footer>
+      示例数据 · 图中按钮仅示意，使用上方选项切换场景。原型不会联机、发送命令或更新固件。　<a href="index.html"
+        >其他原型</a
+      >
+    </footer>
+  </main>
+  <script>
+    const views = [
+      [
+        "X4",
+        "XTEINK X4    /    480 × 800",
+        "先看异常，再看指标",
+        "保留阅读器的留白。顶部标明快照时间，中间只放一条最重要的提醒，下方用等宽数值对齐主机。",
+        ["刷新成功", "离线缓存", "首次连接失败"],
+        [
+          "“已刷新”说明数据获取成功。取数后 Wi-Fi 可以关闭，无需显示持续在线。",
+          "本次连接失败，保留上一次快照和日期。主机状态只代表当时，时间无法校准时避免显示相对时长。",
+          "没有缓存时，把检查顺序和重试键放在同一屏。鉴权失败时只提示检查令牌。",
+        ],
+        "r3 天气与主机均用小字号逐行排列，主机最多显示五台。长告警被截断，设备多时可能看不到异常主机。",
+        "用七台主机、一个长中文名称和一台离线主机测试。第一屏能看到异常、快照时间和刷新键。断网重进不丢旧数据。",
+      ],
+      [
+        "微雪",
+        "WAVESHARE   /   200 × 200",
+        "两颗按键，五个分组",
+        "保留时钟主页。仅重新组织 19 个设置项，把按键提示留在固定位置。",
+        ["分组首页", "显示与字体", "更新与恢复"],
+        [
+          "短按下一项，双击上一项，长按进入。五组循环，选中行整行反白。",
+          "保留当前值，字号和字体放一起。进入分组后提供明确的返回项。",
+          "先显示已装版本，检查和写入分两步。还没获取发布信息时，明确写“待检查”。",
+        ],
+        "现有设置单层循环，屏幕一次显示 4 至 6 行。长按有时会修改值，有时会进入下一屏。",
+        "保留短按、双击、长按习惯。实测小号和大号字体，校验返回路径、焦点恢复和底部按键提示。",
+      ],
+      [
+        "iPhone",
+        "SWIFTUI    /    设备与遥控",
+        "点过发送，等设备确认",
+        "顶部明确当前设备。微雪显示蓝牙动作，X4 只显示网关记录与机上操作提示。",
+        ["微雪待确认", "微雪已确认", "查看 X4"],
+        [
+          "点击后只提示“已经发送”。网关和蓝牙各自显示状态，未收到回执时不提前勾选成功。",
+          "固件按请求编号回传执行结果后，再更新已生效模式。超时保留上次已确认的状态。",
+          "X4 只在刷新时上报。保留“最后上报”与“稳定版”两项，不提供微雪专用的蓝牙按钮。",
+        ],
+        "遥控页目前把模式、上传、便签、日历、相册、二维码和词典放在一张长表单里。升级操作紧挨同步和传书。",
+        "弱网或写入失败时区分已发送、已确认、未确认。切换到 X4 后看不到蓝牙升级。所有维护操作显示目标设备。",
+      ],
+      [
+        "管理后台",
+        "REACT    /    设备概览",
+        "每台设备一份状态",
+        "桌面端与手机端使用相同的信息顺序。把注册表单收起，在首页优先显示已登记设备和待处理事项。",
+        ["已上报 r3", "尚未上报", "网关不可达"],
+        [
+          "此例中设备通过 SD 安装 r3，稳定版仍是 r2。说明版本差异，避免提示降级。",
+          "未上报时保留空值。界面示例单独提供演示模式，不能填入真实设备卡。",
+          "连接失败时保留最近数据，注明时间。明确区分连接失败、需要登录和没有发布。",
+        ],
+        "390 px 宽度下，原设备表的最近活动、稳定版和操作需要横向滚动。没有遥测时，微雪预览会补入示例电量和室温。",
+        "手机无需横滑就能看到版本与最后上报时间。没有数据时预览留空。状态页默认隐藏配网令牌。",
+      ],
+    ];
+    const $ = (s) => document.querySelector(s);
+    const spread = (a, b, c = "") => '<div class="spread ' + c + '"><span>' + a + "</span><span>" + b + "</span></div>";
+    const metric = (n) =>
+      n == null ? "<span>—</span>" : '<div class="metric">' + n + '%<i><b style="width:' + n + '%"></b></i></div>';
+    function reader(s) {
+      const empty = s === 2,
+        old = s === 1;
+      const rows = [
+        ["书房 NAS", null, null],
+        ["树莓派网关", 16, 52],
+        ["客厅主机", 34, 64],
+        ["家庭存储", 6, 38],
+        ["工作站", 21, 40],
+      ];
+      return (
+        '<div class="frame"><div class="paper">' +
+        spread("ePaper Hub", "r3　 76%", "top") +
+        (empty
+          ? '<div style="padding-top:110px"><small>首次同步</small><h2>暂时连不上网关</h2><p style="color:black">还没有保存过快照。<br><br>1　确认连接了家庭 Wi-Fi。<br>2　检查网关地址和端口。<br>3　确认网关运行后再试。</p></div>'
+          : spread(
+              '<b class="hero">11°</b>　上海 · 阴',
+              (old ? "离线缓存" : "已刷新") + "<br>" + (old ? "12/11　21:08" : "12/12　10:56"),
+              "wx stamp",
+            ) +
+            '<div class="msg ' +
+            (old ? "" : "ink") +
+            '">' +
+            (old ? "刷新失败 · 以下是上次保存的状态" : "!　书房 NAS 离线　　其余 6 台正常") +
+            "</div>" +
+            '<div class="line"><span><b>主机　5 / 7</b></span><span>CPU</span><span>内存</span></div>' +
+            rows
+              .map(
+                ([n, a, b]) =>
+                  '<div class="line"><span>' +
+                  n +
+                  (a == null ? "　离线" : "") +
+                  "</span>" +
+                  metric(a) +
+                  metric(b) +
+                  "</div>",
+              )
+              .join("")) +
+        spread("返回　首页", empty ? "确认　重试" : "上下　翻页　　 确认　刷新", "hints") +
+        "</div></div>"
+      );
+    }
+    function wave(s) {
+      const list = [
+        [
+          ["网络与同步", "›"],
+          ["显示与字体", "›"],
+          ["休眠与电源", "›"],
+          ["内容与声音", "›"],
+          ["更新与恢复", "›"],
+        ],
+        [
+          ["字号", "20 px"],
+          ["字体", "宋体"],
+          ["深色模式", "关"],
+          ["旋转", "0°"],
+          ["返回", "‹"],
+        ],
+        [
+          ["已装版本", "v0.9.2"],
+          ["网关版本", "待检查"],
+          ["检查更新", "›"],
+          ["关于本机", "›"],
+          ["返回", "‹"],
+        ],
+      ][s];
+      return (
+        '<div class="frame ws"><div class="paper">' +
+        spread(["系统设置", "显示与字体", "更新与恢复"][s], "0" + (s + 1) + " / 05", "caption") +
+        list.map(([k, v], i) => spread(k, v, i === s ? "ink" : "")).join("") +
+        spread("单击 ↓　双击 ↑", "长按确认", "hints") +
+        "</div></div>"
+      );
+    }
+    function phone(s) {
+      const x = s === 2;
+      return (
+        '<div class="phone">' +
+        spread("10:56", "▴▴▴　76%", "bar") +
+        '<h2>我的设备</h2><div class="panel">' +
+        spread('<b class="big">' + (x ? "Xteink X4" : "微雪 1.54") + "</b>", "切换 ﹀") +
+        spread(x ? "最近上报" : "蓝牙桥接", x ? "今天 10:56" : "已连接") +
+        spread("家庭网关", "可访问") +
+        "</div>" +
+        (x
+          ? '<div class="panel">' +
+            spread("上报固件", "r3") +
+            spread("网关稳定版", "r2") +
+            spread("电量", "76%") +
+            '</div><div class="panel">设备版本高于稳定版<p class="mute">在 X4 打开 ePaper Hub，按确认键刷新即可同步最新状态。</p></div>'
+          : '<div class="panel">' +
+            spread("已确认模式", s ? "时钟天气" : "电子书") +
+            '<div class="quick"><span>时钟</span><span>主机</span><span>阅读</span></div><div class="mute">' +
+            (s ? "✓　设备已切换到时钟天气" : "◷　已发送切换指令，等待设备确认") +
+            '</div></div><b>常用操作</b><div class="quick"><span>发便签</span><span>传书</span><span>推照片</span></div>') +
+        '<div class="panel">' +
+        spread("维护与更新", "›") +
+        "</div>" +
+        spread('<b class="blue">设备</b>　　 内容', "AI　　　 设置", "tabs") +
+        "</div>"
+      );
+    }
+    function web(s) {
+      const none = s === 1,
+        err = s === 2;
+      const fact = (name, value) => "<div><small>" + name + "</small><b>" + value + "</b></div>";
+      const tag = (txt, w) => '<span class="tag ' + (w ? "amber" : "") + '">' + txt + "</span>";
+      return (
+        '<div class="web">' +
+        spread("<strong>ePaper Hub</strong>", tag(err ? "网关未连接" : "网关已连接", err), "mast") +
+        spread("<h2>设备概览</h2>", "＋ 注册设备") +
+        (err ? '<div class="panel">刷新失败，保留 10:56 的数据。　重试 ↻</div>' : "") +
+        '<div class="panel">' +
+        spread("<strong>Xteink X4</strong>", tag(none ? "尚未上报" : err ? "历史数据" : "已上报", s)) +
+        '<div class="facts">' +
+        fact("上报固件", none ? "—" : "r3") +
+        fact("稳定版", err ? "—" : "r2") +
+        fact("电量", none ? "—" : "76%") +
+        '</div><div class="notice">' +
+        (none
+          ? "请在 X4 上刷新看板，r3 起支持上报。"
+          : err
+            ? "最后上报　今天 10:56"
+            : "设备版本高于稳定版，无需降级。") +
+        "</div>" +
+        (!s ? '<div class="mute">最后上报　今天 10:56</div>' : "") +
+        "</div>" +
+        '<div class="panel">' +
+        spread("<strong>微雪 1.54</strong>", tag("尚未上报", true)) +
+        '<div class="facts">' +
+        fact("设备电量", "—") +
+        fact("室内温度", "—") +
+        fact("相对湿度", "—") +
+        '</div><div class="notice">等待首次遥测</div></div><div class="mute">设备状态随上报更新　·　配网令牌已隐藏</div></div>'
+      );
+    }
+    const screens = [reader, wave, phone, web];
+    function buttons(el, items, at, fn) {
+      el.replaceChildren(
+        ...items.map((t, i) => {
+          const b = document.createElement("button");
+          b.textContent = t;
+          b.setAttribute("aria-pressed", i === at);
+          b.onclick = () => {
+            fn(i);
+            el.children[i].focus({ preventScroll: true });
+          };
+          return b;
+        }),
+      );
+    }
+    function view(i, s = 0) {
+      const [name, id, title, intro, options, details, issue, check] = views[i];
+      buttons(
+        $("nav"),
+        views.map((x) => x[0]),
+        i,
+        (n) => view(n),
+      );
+      buttons($(".options"), options, s, (n) => view(i, n));
+      for (const [key, val] of Object.entries({
+        ".eyebrow": id,
+        h1: title,
+        "#why": intro,
+        "#explain": details[s],
+        "#issue": issue,
+        "#check": check,
+      }))
+        $(key).textContent = val;
+      const draw = screens[i];
+      $("#stage").innerHTML = draw(s);
+    }
+    view(0);
+  </script>
+</html>

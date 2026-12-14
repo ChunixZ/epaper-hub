@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32-S3-ePaper-1.54 · v0.9 (v1.0 RC) UI 交互模拟器</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #cbd5e1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Helvetica Neue", sans-serif;
+    }
+    .wrap { max-width: 1140px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+    h1 { margin: 0; font-size: 20px; font-weight: 800; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .toolbar { display: flex; gap: 6px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--line); background: #fff; color: var(--ink);
+      padding: 7px 11px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600;
+    }
+    .btn.active, .btn-dark { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .btn:hover { opacity: 0.9; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+    .tab {
+      border: 1px solid var(--line); background: #fff; color: #334155;
+      padding: 7px 12px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600;
+    }
+    .tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+    .stage { display: grid; grid-template-columns: 440px 1fr; gap: 20px; align-items: start; }
+    .device-card {
+      background: #1e293b; border-radius: 26px; padding: 24px 24px 18px;
+      display: flex; flex-direction: column; align-items: center; position: relative;
+      box-shadow: 0 14px 32px rgba(15, 23, 42, 0.22);
+    }
+    .screen-frame {
+      background: #0f172a; padding: 14px; border-radius: 14px; position: relative;
+    }
+    .epd-canvas {
+      display: block; background: #fff;
+      image-rendering: pixelated;
+      border: 1px solid #000;
+      transition: filter 0.08s, transform 0.18s;
+    }
+    .epd-canvas.flash-full { filter: invert(1); }
+    .epd-canvas.flash-part { opacity: 0.72; }
+    .dev-label { color: #94a3b8; font-size: 11px; letter-spacing: 1.5px; margin-top: 12px; }
+    .side-btns {
+      position: absolute; right: -12px; top: 96px; display: flex; flex-direction: column; gap: 20px;
+    }
+    .side-btn {
+      width: 12px; height: 48px; border-radius: 0 5px 5px 0; background: #475569;
+      border: none; cursor: pointer;
+    }
+    .side-btn:hover { background: #0f172a; }
+
+    .panel {
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px;
+    }
+    .panel h2 { margin: 0 0 12px; font-size: 16px; }
+    .ctrl-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .info-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; line-height: 1.75; font-size: 13px; }
+    .info-box ul { margin: 6px 0 0; padding-left: 18px; }
+    .log-bar { margin-top: 12px; background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px; font-size: 12px; font-family: ui-monospace, monospace; }
+
+    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 18px; }
+    .g-item {
+      background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px;
+      display: flex; flex-direction: column; align-items: center; cursor: pointer;
+      transition: transform 0.12s, box-shadow 0.12s;
+    }
+    .g-item:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(15,23,42,0.1); }
+    .g-bezel { background: #1e293b; padding: 10px; border-radius: 12px; }
+    .g-title { margin-top: 10px; font-size: 13px; font-weight: 700; }
+    .g-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .hidden { display: none !important; }
+
+    @media (max-width: 860px) { .stage { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>ESP32-S3-ePaper-1.54 · v0.9 (v1.0 RC) 交互模拟器（19 项设置 / 2A AI用量 / 5 组多 Wi-Fi / 蓝牙 OTA）</h1>
+      <div class="sub">200×200 黑白双色 · 18px 顶部常驻栏（可隐藏）· Flash 内置 356 汉字零依赖中文 · 系统字号 + 字体样式 + 单词词库 + 双击下键直达设置</div>
+    </div>
+    <div class="toolbar">
+      <button class="btn active" id="view-single-btn" onclick="setView('single')">单机预览</button>
+      <button class="btn" id="view-gallery-btn" onclick="setView('gallery')">11 屏总览</button>
+      <button class="btn" id="lang-btn" onclick="toggleLang()">语言：中文</button>
+      <button class="btn active" id="topbar-btn" onclick="toggleTopbar()">顶栏：开</button>
+      <button class="btn active" id="net-btn" onclick="cycleNet()">网络：Wi-Fi</button>
+      <button class="btn" id="dark-btn" onclick="toggleDark()">外观：浅色</button>
+      <button class="btn" id="rot-btn" onclick="cycleRot()">旋转：0°</button>
+      <button class="btn" id="scale-btn" onclick="toggleScale()">缩放：1.8×</button>
+    </div>
+  </header>
+
+  <div class="tabs" id="tabs"></div>
+
+  <div id="view-single" class="stage">
+    <div class="device-card">
+      <div class="side-btns">
+        <button class="side-btn" title="短按 PWR 切换主模式" onclick="pressPWR()"></button>
+        <button class="side-btn" title="短按 BOOT 模式内操作" onclick="pressBOOT('short')"></button>
+      </div>
+      <div class="screen-frame">
+        <canvas id="main-epd" class="epd-canvas" width="200" height="200" style="width:360px;height:360px;"></canvas>
+      </div>
+      <div class="dev-label" id="dev-label">WAVESHARE 1.54" · 200×200 1-BIT · v0.9</div>
+    </div>
+
+    <div class="panel">
+      <h2 id="p-title">模式 1：大字时钟 / 室内外温湿度</h2>
+      <div class="ctrl-row">
+        <button class="btn btn-dark" onclick="pressPWR()">短按 PWR → 下一模式</button>
+        <button class="btn" onclick="pressPWRDouble()">双击 PWR → 进设置/回首页</button>
+        <button class="btn" onclick="selectMode('1')">长按 PWR → 回时钟</button>
+        <button class="btn" onclick="pressBOOT('short')">BOOT 短按</button>
+        <button class="btn" onclick="pressBOOT('double')">BOOT 双击</button>
+        <button class="btn" onclick="pressBOOT('long')">BOOT 长按</button>
+      </div>
+      <div class="ctrl-row" id="book-size-ctrl" style="display:none;">
+        <span style="font-size:12px;color:#475569;align-self:center;">系统字号：</span>
+        <button class="btn" onclick="setBookSize(16)">16px 紧凑</button>
+        <button class="btn active" onclick="setBookSize(20)">20px 标准</button>
+        <button class="btn" onclick="setBookSize(24)">24px 大字</button>
+      </div>
+      <div class="info-box" id="p-info"></div>
+      <div class="log-bar" id="log-bar">就绪：点击右上角实时切换 中文/EN、常驻顶栏、深色外观、屏幕旋转</div>
+    </div>
+  </div>
+
+  <div id="view-gallery" class="gallery hidden"></div>
+</div>
+
+<script>
+const MODES = [
+  { id: '1',  label: '1 时钟天气',   title: '模式 1：大字时钟 / 室内外温湿度' },
+  { id: '2a', label: '2A AI用量',    title: '模式 2A：AI 大模型用量与当前模型（默认首屏）' },
+  { id: '2b', label: '2B 单机详',    title: '模式 2B：单台主机详细仪表盘' },
+  { id: '2c', label: '2C 米家',      title: '模式 2C：小米米家设备状态' },
+  { id: '2d', label: '2D 局域网',    title: '模式 2D：局域网总览（温度° / CPU% / 内存%）' },
+  { id: '3',  label: '3 语音助手',   title: '模式 3：AI 语音助手（免费免 Key STT）' },
+  { id: '4',  label: '4 电子书',     title: '模式 4：电子书阅读器 & 滚动书架' },
+  { id: '5',  label: '5 背单词',     title: '模式 5：背单词卡（8 大词库 / 牛津 3000）' },
+  { id: '6',  label: '6 电子相框',   title: '模式 6：全屏电子相框 & 多封面轮播' },
+  { id: '7',  label: '7 系统设置',   title: '模式 7：19 项硬件风格系统设置' },
+  { id: '7b', label: '7B 扫码配网',  title: '模式 7B：大码扫描配网 / 管理' },
+];
+
+const INFO = {
+  '1':  ['顶部栏可自由隐藏：开启时显示 `1/7 · 12/10 周四 · [电池] 86%`，隐藏时大时钟自动上移获得更宽敞留白', '室内/室外严格居中对齐 + 7 种 1-bit 天气图形 + 16px 统一城市名', '双击 PWR 进设置，长按 PWR 回时钟。上下两键同按半秒显示待机封面并关机', 'BOOT 短按刷新传感器 · 双击全刷 · 长按联网同步'],
+  '2a': ['默认首屏展示当前服务商（OpenAI 聚合 / DeepSeek）、激活模型名、今日与本月的调用次数、Token 消耗与估算费用', 'BOOT 双击切 2B 单机详情'],
+  '2b': ['CPU / MEM / DSK 粗进度条 + 实时网速与累计收发 + Docker 健康数', 'BOOT 短按切换主机（树莓派 → 主路由 → NAS） · 双击切 2C 米家'],
+  '2c': ['3 张大卡片直观展示开关方块 + 名称 + 亮度/色温/功率（在线设备固定排在前）', 'BOOT 长按直接开关选中设备 · 双击切 2D 局域网总览'],
+  '2d': ['清晰展示主机温度与负载：`48° CPU42% M61%`，超阈值主机自动反白告警，底部展示 AI 今日/本月统计', 'BOOT 双击返回 2A AI 用量'],
+  '3':  ['纯中文居中引导卡片，支持 OpenAI 聚合代理（8317）/ DeepSeek + 免费免 Key 语音识别 + 免费 edge-tts 播报', '支持语音控制白名单米家（开关/亮度/色温）、查主机、查温湿度、查牛津词典、加生词本', 'BOOT 短按开始录音（最长 6 秒，再按提前发送）· 长按松手发送 · 双击长回复翻页'],
+  '4':  ['内置 16 本名著（简中四大名著 + 唐诗/呐喊 + 4 本中英双语 + 5 本英文原著），支持断电记住上次书本与页码 + 休眠后回翻上一页', '书架直接显示中文书名，长书名高亮时每 1.1 秒局部快刷自动左右滚动', 'BOOT 短按下一页 · 双击上一页 · 长按进书架'],
+  '5':  ['内置 8 大词库（牛津 3000 / 雅思 / 托福 / 四级 / 六级 / 考研 / GRE / 日常），可在设置第 9 项直接在设备上切换并同步', '网页后台同步内置 32,200 词条牛津中英双解词典，支持英查中/中查英与语音查词', 'BOOT 短按揭晓/认识 · 双击重背 · 长按喇叭发音'],
+  '6':  ['内置 9 张 200×200 黑白精选壁纸 + 支持多选上传/改名/排序；支持 5/15/30/60 分钟定时轮播与多张关机封面轮换', '深色模式自动豁免相框不反色，短按切图 · 双击开关时间角标 · 长按设为待机封面'],
+  '7':  ['共 <b>19 项</b>硬件风格设置：配网后台 / 同步资源 / 联网方式 / 系统语言 / 顶部状态栏 / 屏幕外观 / 屏幕旋转 / <b>系统字号</b> / <b>字体样式(8套)</b> / <b>单词词库(8套)</b> / 时钟刷新 / 夜间省电 / 自动休眠 / <b>自动锁屏(含休眠即锁)</b> / 语音音量(带提示音) / 板载指示灯 / 清残影 / <b>固件更新(Wi-Fi/蓝牙OTA)</b> / 关于本机(v0.9)', '支持 7 大模式自定义排序下发；系统字号（16/20/24px）全局缩放界面密度与字体；默认推荐字体为「霞鹜新晰黑」', '交互：<b>双击 PWR 进设置/回首页 · BOOT 短按↓ / 双击↑ / 长按 0.5s 闪灯确认</b>'],
+  '7b': ['116×116 超大二维码居中（ImmortalWrt 风格配网后台），深色模式自动豁免反色保证手机扫码 100% 识别'],
+};
+
+const HOSTS = [
+  { name: '树莓派 .2.4', idx: '1/3', cpu: 42, temp: 48, mem: 61, dsk: 38, dn: '12.4M', up: '2.1M', tot: 'RX:18G TX:4G', foot: 'DK 8/8  UP 14d' },
+  { name: '主路由 .2.1', idx: '2/3', cpu: 18, temp: 52, mem: 34, dsk: 22, dn: '8.6M',  up: '1.4M', tot: 'RX:142G TX:28G', foot: '18 Clients · 32ms' },
+  { name: 'NAS .2.9',   idx: '3/3', cpu: 9,  temp: 78, mem: 55, dsk: 91, dn: '2.1M',  up: '0.4M', tot: 'RX:610G TX:1.2T', foot: 'WARN 78C DSK 91%' },
+];
+
+const VOCABS = [
+  { p: '1/5', w: 'ephemeral',  ph: "/i'fem.er.el/",   m: 'adj. 短暂的；瞬息的' },
+  { p: '2/5', w: 'ubiquitous', ph: "/ju:'bik.wi.tes/", m: 'adj. 无处不在的' },
+  { p: '3/5', w: 'pragmatic',  ph: "/prag'mat.ik/",    m: 'adj. 务实的；实用的' },
+];
+
+const WEATHER_SAMPLES = [
+  { code: 0,  zh: '晴',   en: 'Clear' },
+  { code: 2,  zh: '多云', en: 'Cloud' },
+  { code: 3,  zh: '阴',   en: 'Over' },
+  { code: 61, zh: '小雨', en: 'Rain' },
+  { code: 73, zh: '中雪', en: 'Snow' },
+  { code: 95, zh: '雷雨', en: 'Storm' },
+  { code: 45, zh: '雾',   en: 'Fog' },
+];
+
+const FONT_STYLES = ['新晰黑', '微米黑', '文楷', '宋体', '思源黑', '小薇', '圆体', '像素'];
+const VOCAB_DECKS = ['牛津', '雅思', '托福', '四级', '六级', '考研', 'GRE', '日常'];
+
+let S = {
+  mode: '1', scaleMode: 0, hostIdx: 0, voiceState: 0,
+  bookPage: 0, bookSize: 20, fontIdx: 0, deckIdx: 0, vocabIdx: 0, vocabMasked: false,
+  photoIdx: 0, photoOverlay: true, setIdx: 0, weatherIdx: 1,
+  lang: 'zh', topbarOn: true, netState: 'wifi', netMode: 0, darkMode: false, rotation: 0,
+  nightSaver: true, refreshMin: 1, sleepSec: 30, lockCoverMin: 15, volume: 70, ledEn: true,
+  temp: '24.3', hum: '48'
+};
+
+function drawWeatherIcon(ctx, x, y, code) {
+  ctx.save();
+  ctx.fillStyle = '#000'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.6;
+  const cloud = (cx, cy) => {
+    ctx.beginPath();
+    ctx.arc(cx + 7, cy + 4, 4, 0, Math.PI * 2);
+    ctx.arc(cx + 12, cy + 3, 4, 0, Math.PI * 2);
+    ctx.arc(cx + 15, cy + 5, 3, 0, Math.PI * 2);
+    ctx.arc(cx + 4, cy + 6, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(cx + 4, cy + 5, 12, 4);
+  };
+  if (code === 0) {
+    ctx.beginPath(); ctx.arc(x + 10, y + 8, 4.2, 0, Math.PI * 2); ctx.fill();
+    [[10,0,10,3],[10,13,10,16],[2,8,5,8],[15,8,18,8],[5,3,6.5,4.5],[15,3,13.5,4.5],[5,13,6.5,11.5],[15,13,13.5,11.5]].forEach(([a,b,c,d]) => {
+      ctx.beginPath(); ctx.moveTo(x+a, y+b); ctx.lineTo(x+c, y+d); ctx.stroke();
+    });
+  } else if (code === 1 || code === 2) {
+    ctx.beginPath(); ctx.arc(x + 6, y + 5, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x+6,y); ctx.lineTo(x+6,y+2); ctx.moveTo(x,y+5); ctx.lineTo(x+2,y+5); ctx.stroke();
+    cloud(x + 2, y + 6);
+  } else if (code === 3) {
+    cloud(x + 1, y + 4);
+  } else if (code === 45 || code === 48) {
+    ctx.fillRect(x + 1, y + 3, 15, 2);
+    ctx.fillRect(x + 4, y + 8, 15, 2);
+    ctx.fillRect(x + 2, y + 13, 14, 2);
+  } else if (code >= 71 && code <= 86) {
+    cloud(x + 1, y);
+    [[5,12],[10,14],[15,12]].forEach(([sx,sy]) => {
+      ctx.fillRect(x+sx-1, y+sy, 3, 1); ctx.fillRect(x+sx, y+sy-1, 1, 3);
+    });
+  } else if (code >= 95) {
+    cloud(x + 1, y);
+    ctx.fillRect(x + 10, y + 9, 3, 2); ctx.fillRect(x + 8, y + 11, 5, 2); ctx.fillRect(x + 9, y + 13, 3, 2);
+  } else {
+    cloud(x + 1, y);
+    [5, 10, 15].forEach(rx => {
+      ctx.beginPath(); ctx.moveTo(x+rx+1, y+11); ctx.lineTo(x+rx-1, y+15); ctx.stroke();
+    });
+  }
+  ctx.restore();
+}
+
+const L = (zh, en) => S.lang === 'zh' ? zh : en;
+
+function drawNetIcon(ctx, x, y, state, color, bgColor) {
+  const WIFI_ROWS = [0x1FC, 0x202, 0x4F9, 0x104, 0x070, 0x088, 0x020, 0x070, 0x020];
+  const BLE_ROWS  = [0x020, 0x030, 0x0A8, 0x070, 0x222, 0x070, 0x0A8, 0x030, 0x020];
+  const rows = state === 'ble' ? BLE_ROWS : WIFI_ROWS;
+  ctx.save();
+  ctx.fillStyle = color;
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 11; c++) {
+      if (rows[r] & (1 << (10 - c))) ctx.fillRect(x + c, y + r, 1, 1);
+    }
+  }
+  if (state === 'off') {
+    for (let i = 0; i < 9; i++) {
+      ctx.fillStyle = bgColor; ctx.fillRect(x + i + 2, y + i, 1, 1);
+      ctx.fillStyle = color;   ctx.fillRect(x + i + 1, y + i, 1, 1);
+    }
+  }
+  ctx.restore();
+}
+
+function drawBatteryIcon(ctx, x, y, pct, color) {
+  ctx.save();
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.4;
+  ctx.strokeRect(x + 0.5, y + 0.5, 15, 8);
+  ctx.fillRect(x + 16, y + 3, 2, 3);
+  const fw = Math.max(1, Math.round((11 * Math.min(100, Math.max(0, pct))) / 100));
+  ctx.fillRect(x + 2, y + 2, fw, 5);
+  ctx.restore();
+}
+
+function drawPersistentTopbar(ctx) {
+  if (!S.topbarOn) return 0;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 200, 18);
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = '800 11px ui-monospace, monospace';
+  ctx.fillText('15:40', 3, 13);
+  ctx.font = '600 11px ui-monospace, monospace';
+  ctx.fillText('12/10', 36, 13);
+  ctx.font = '700 11px "PingFang SC", sans-serif';
+  ctx.fillText(L('晴19°', '19°C'), 69, 13);
+  drawNetIcon(ctx, 137, 4, S.netState, '#fff', '#000');
+  drawBatteryIcon(ctx, 151, 4, 86, '#fff');
+  ctx.textAlign = 'right';
+  ctx.font = '800 11px ui-monospace, monospace';
+  ctx.fillText('86%', 197, 13);
+  ctx.fillStyle = '#000';
+  ctx.textAlign = 'left';
+  return 18;
+}
+
+function drawHeaderV2(ctx, tag, title, rightStr) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 200, 22);
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = '800 12px ui-monospace, monospace';
+  ctx.fillText(tag, 5, 15);
+  ctx.font = '700 12px "PingFang SC", sans-serif';
+  ctx.fillText(title, 34, 15);
+  if (rightStr && rightStr.endsWith('%')) {
+    const pct = parseInt(rightStr, 10) || 86;
+    drawNetIcon(ctx, 135, 6, S.netState, '#fff', '#000');
+    drawBatteryIcon(ctx, 149, 6, pct, '#fff');
+  }
+  ctx.textAlign = 'right';
+  ctx.font = '700 12px ui-monospace, monospace';
+  ctx.fillText(rightStr || '', 196, 15);
+  ctx.fillStyle = '#000';
+  ctx.textAlign = 'left';
+}
+
+function drawBar(ctx, x, y, w, h, pct) {
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  const fw = Math.round(((w - 6) * Math.min(100, Math.max(0, pct))) / 100);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(x + 3, y + 3, fw, h - 6);
+}
+
+function wrapText(ctx, text, x, y, maxW, lineH, maxLines) {
+  let line = '', row = 0;
+  for (const ch of text) {
+    if (ch === '\n') {
+      ctx.fillText(line, x, y + row * lineH);
+      line = ''; row++;
+      if (row >= maxLines) return;
+      continue;
+    }
+    if (ctx.measureText(line + ch).width > maxW) {
+      ctx.fillText(line, x, y + row * lineH);
+      line = ch; row++;
+      if (row >= maxLines) return;
+    } else {
+      line += ch;
+    }
+  }
+  if (line && row < maxLines) ctx.fillText(line, x, y + row * lineH);
+}
+
+function drawScreen(ctx, mode, st) {
+  ctx.save();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, 200, 200);
+  ctx.fillStyle = '#000';
+  ctx.strokeStyle = '#000';
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+
+  if (mode === '1') {
+    const ws = WEATHER_SAMPLES[st.weatherIdx % WEATHER_SAMPLES.length];
+    const clockY = st.topbarOn ? 88 : 74;
+    const divY = st.topbarOn ? 104 : 92;
+    if (st.topbarOn) drawHeaderV2(ctx, '1/7', L('12/10 周四', '12/10 Thu'), '86%');
+    ctx.font = '900 66px "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('15:40', 100, clockY);
+
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, divY); ctx.lineTo(200, divY); ctx.moveTo(100, divY); ctx.lineTo(100, 200); ctx.stroke();
+
+    // Left pane (x=0..99, center=49): strictly centered indoor temp & humidity
+    const py = divY + 20;
+    ctx.textAlign = 'center';
+    ctx.font = '700 14px "PingFang SC", sans-serif';
+    ctx.fillText(L('室内', 'INDOOR'), 49, py);
+    ctx.font = '900 28px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText(st.temp + '°', 49, py + 34);
+    ctx.font = '700 18px "PingFang SC", sans-serif';
+    ctx.fillText(L('湿 ', 'RH ') + st.hum + '%', 49, py + 62);
+
+    // Right pane (x=101..200, center=150): Weather Icon + City + centered temp & range
+    const cityStr = L('上海', 'OUT');
+    ctx.font = '700 13px "PingFang SC", sans-serif';
+    const cw = ctx.measureText(cityStr).width;
+    const gx = Math.round(150 - (20 + 4 + cw) / 2);
+    drawWeatherIcon(ctx, gx, divY + 7, ws.code);
+    ctx.textAlign = 'left';
+    ctx.fillText(cityStr, gx + 24, py);
+    ctx.textAlign = 'center';
+    ctx.font = '900 28px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('19°C', 150, py + 34);
+    ctx.font = '700 17px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('12~21°', 150, py + 62);
+    ctx.textAlign = 'left';
+  }
+  else if (mode === '2a') {
+    const topY = drawPersistentTopbar(ctx);
+    ctx.font = '700 12px "PingFang SC", sans-serif';
+    ctx.fillText(L('2A AI用量', '2A AI USAGE'), 6, topY + 13);
+    ctx.textAlign = 'right'; ctx.font = '800 11px ui-monospace, monospace'; ctx.fillText('OPENAI', 194, topY + 13); ctx.textAlign = 'left';
+    ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, topY + 17); ctx.lineTo(200, topY + 17); ctx.stroke();
+    let y = topY + 22;
+    ctx.fillStyle = '#000'; ctx.fillRect(4, y, 192, 24);
+    ctx.fillStyle = '#fff'; ctx.font = '800 14px ui-monospace, monospace'; ctx.fillText('gpt-6.1-terra', 10, y + 17);
+    ctx.fillStyle = '#000';
+    y += 44;
+    ctx.font = '800 15px "PingFang SC", sans-serif'; ctx.fillText(L('今日 12次 $0.080', 'DAY 12  $0.080'), 6, y);
+    ctx.font = '700 13px ui-monospace, monospace'; ctx.fillText('TOK 8420', 6, y + 20);
+    y += 30; ctx.fillRect(4, y, 192, 2); y += 22;
+    ctx.font = '800 15px "PingFang SC", sans-serif'; ctx.fillText(L('本月 168次 $1.420', 'MON 168 $1.420'), 6, y);
+    ctx.font = '700 13px ui-monospace, monospace'; ctx.fillText('TOK 142800', 6, y + 20);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 178, 200, 22);
+    ctx.fillStyle = '#fff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.fillText('DBL BOOT: 2A/2B/2C/2D', 14, 193);
+  }
+  else if (mode === '2b') {
+    const h = HOSTS[st.hostIdx % HOSTS.length];
+    const topY = drawPersistentTopbar(ctx);
+    ctx.font = '700 12px "PingFang SC", sans-serif';
+    ctx.fillText('2B ' + h.name, 6, topY + 13);
+    ctx.textAlign = 'right'; ctx.fillText(h.idx, 195, topY + 13); ctx.textAlign = 'left';
+    ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, topY + 17); ctx.lineTo(200, topY + 17); ctx.stroke();
+    const y0 = topY + 23;
+    [['CPU', h.cpu, `${h.cpu}% ${h.temp}C`], ['MEM', h.mem, `${h.mem}%`], ['DSK', h.dsk, `${h.dsk}%`]].forEach(([lbl, pct, txt], i) => {
+      const y = y0 + i * 25;
+      ctx.font = '800 15px ui-monospace, monospace';
+      ctx.fillText(lbl, 4, y + 14);
+      drawBar(ctx, 44, y, 64, 17, pct);
+      ctx.font = '800 13px ui-monospace, monospace';
+      ctx.fillText(txt, 114, y + 14);
+    });
+    const ny = y0 + 74;
+    ctx.fillRect(0, ny, 200, 2);
+    ctx.font = '800 15px ui-monospace, monospace';
+    ctx.fillText(`D:${h.dn} U:${h.up}`, 4, ny + 21);
+    ctx.fillText(h.tot, 4, ny + 43);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 176, 200, 24);
+    ctx.fillStyle = '#fff'; ctx.font = '700 12px ui-monospace, monospace';
+    ctx.fillText(h.foot, 8, 192);
+  }
+  else if (mode === '2c') {
+    const topY = drawPersistentTopbar(ctx);
+    ctx.font = '700 12px "PingFang SC", sans-serif';
+    ctx.fillText(L('2C 米家设备', '2C MI HOME'), 6, topY + 13);
+    ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, topY + 17); ctx.lineTo(200, topY + 17); ctx.stroke();
+    const cy = topY + 18;
+    const ch = Math.floor((200 - cy) / 3);
+    const devs = [
+      { n: L('书房吸顶灯', 'Study Lamp'), on: true,  v: L('亮度 80%', '80%') },
+      { n: L('桌面插排',   'Desk Strip'), on: true,  v: '64.2W' },
+      { n: L('卧室台灯',   'Bed Lamp'),   on: false, v: L('已关闭', 'OFF') },
+    ];
+    devs.forEach((d, i) => {
+      const y = cy + i * ch;
+      if (d.on) {
+        ctx.fillStyle = '#000'; ctx.fillRect(6, y + 8, 34, 34);
+        ctx.fillStyle = '#fff'; ctx.font = '800 16px "PingFang SC", sans-serif';
+        ctx.fillText(L('开', 'ON'), d.on && S.lang === 'zh' ? 15 : 11, y + 31);
+      } else {
+        ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.strokeRect(6, y + 8, 34, 34);
+        ctx.fillStyle = '#000'; ctx.font = '800 16px "PingFang SC", sans-serif';
+        ctx.fillText(L('关', 'OF'), S.lang === 'zh' ? 15 : 11, y + 31);
+      }
+      ctx.fillStyle = '#000'; ctx.font = '800 16px "PingFang SC", sans-serif';
+      ctx.fillText(d.n, 46, y + 23);
+      ctx.font = '700 14px ui-monospace, "PingFang SC", sans-serif';
+      ctx.fillText(d.v, 46, y + 43);
+      if (i < 2) ctx.fillRect(0, y + ch - 2, 200, 2);
+    });
+  }
+  else if (mode === '2d') {
+    const topY = drawPersistentTopbar(ctx);
+    ctx.font = '700 12px "PingFang SC", sans-serif';
+    ctx.fillText(L('2D 局域网监控', '2D LAN MONITOR'), 6, topY + 13);
+    ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, topY + 17); ctx.lineTo(200, topY + 17); ctx.stroke();
+    const cy = topY + 18;
+    const rows = [
+      { n: '树莓派 .2.4', s: '48° CPU42% M61%', ok: true },
+      { n: '主路由 .2.1', s: '52° CPU18% M34%', ok: true },
+      { n: 'NAS .2.9',   s: '78°! D91%!',      ok: false },
+    ];
+    rows.forEach((r, i) => {
+      const y = cy + i * 37;
+      if (!r.ok) { ctx.fillStyle = '#000'; ctx.fillRect(0, y, 200, 36); ctx.fillStyle = '#fff'; }
+      else ctx.fillStyle = '#000';
+      ctx.font = '800 15px "PingFang SC", sans-serif';
+      ctx.fillText(r.n, 6, y + 16);
+      ctx.font = '700 12px ui-monospace, monospace';
+      ctx.fillText(r.s, 6, y + 31);
+      if (r.ok) { ctx.beginPath(); ctx.moveTo(0, y + 36); ctx.lineTo(200, y + 36); ctx.stroke(); }
+    });
+    const ay = cy + 112;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, ay, 200, 2);
+    ctx.font = '800 15px "PingFang SC", sans-serif';
+    ctx.fillText(L('今日 12次  $0.08', 'GPT 12  $0.08'), 6, ay + 20);
+    ctx.fillText(L('本月累计   $1.42', 'MON  $1.42'), 6, ay + 41);
+  }
+  else if (mode === '3') {
+    let topY = drawPersistentTopbar(ctx);
+    if (!topY) { drawHeaderV2(ctx, '3/7', L('语音助手', 'VOICE AI'), '86%'); topY = 22; }
+    else {
+      ctx.font = '700 12px "PingFang SC", sans-serif'; ctx.fillText(L('语音助手', 'VOICE AI'), 6, topY + 13);
+      ctx.fillRect(0, topY + 17, 200, 1); topY += 18;
+    }
+    if (st.voiceState === 1) {
+      ctx.fillStyle = '#000'; ctx.fillRect(12, topY + 28, 176, 52);
+      ctx.fillStyle = '#fff'; ctx.font = '900 18px "PingFang SC", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(L('正在聆听...', 'LISTENING...'), 100, topY + 60);
+      ctx.fillStyle = '#000'; ctx.font = '800 16px "PingFang SC", sans-serif';
+      ctx.fillText(L('说完按上键发送', 'TAP TOP TO SEND'), 100, topY + 114);
+      ctx.textAlign = 'left';
+    } else if (st.voiceState === 2) {
+      ctx.fillStyle = '#000'; ctx.fillRect(0, topY, 200, 22);
+      ctx.fillStyle = '#fff'; ctx.font = '700 13px "PingFang SC", sans-serif';
+      ctx.fillText(L('已执行: 彩光灯泡 -> 关闭', 'OK: Bulb -> OFF'), 6, topY + 15);
+      ctx.fillStyle = '#000'; ctx.font = '700 16px "PingFang SC", sans-serif';
+      wrapText(ctx, L('已帮你关掉彩光灯泡。树莓派温度 32.6°C，CPU 1.2%，运行正常。', 'Bulb turned off. Pi 32.6C, CPU 1.2%, all good.'), 6, topY + 44, 188, 22, 5);
+    } else {
+      const cy = topY + 16;
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.strokeRect(10, cy, 180, 122);
+      ctx.textAlign = 'center'; ctx.font = '800 16px "PingFang SC", sans-serif';
+      ctx.fillText(L('短按上键开始说话', 'TAP TOP TO SPEAK'), 100, cy + 32);
+      ctx.fillText(L('说完再按上键发送', 'TAP AGAIN TO SEND'), 100, cy + 60);
+      ctx.fillRect(22, cy + 74, 156, 1);
+      ctx.fillText(L('可问大模型控米家', 'ASK AI OR MI HOME'), 100, cy + 102);
+      ctx.textAlign = 'left';
+    }
+  }
+  else if (mode === '4') {
+    const topY = drawPersistentTopbar(ctx);
+    const sz = st.bookSize;
+    const lh = sz + 4;
+    const textY = topY + 4;
+    const maxLines = Math.floor((194 - textY) / lh);
+    const p0 = '汪淼觉得眼前的一切都显得那么不真实。宇宙闪烁的倒计时仍在视网膜上缓缓跳动，像一串无法抹去的幽灵数字。他抬起头看了看窗外漆黑的夜空，远处射电望远镜的轮廓在星光下若隐若现。';
+    const p1 = '沙瑞山看着屏幕上的曲线，声音微微发颤：“整个宇宙将为你闪烁。”汪淼戴上 3K 眼镜，漆黑的视野里骤然亮起均匀微光，随后开始有规律地明暗交替，那是莫尔斯电码般的节拍。';
+    ctx.font = `600 ${sz}px "PingFang SC", "Noto Sans CJK SC", serif`;
+    wrapText(ctx, st.bookPage === 0 ? p0 : p1, 5, textY + sz - 2, 190, lh, maxLines);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 195, 200, 1);
+    ctx.fillRect(0, 196, st.bookPage === 0 ? 68 : 82, 4);
+  }
+  else if (mode === '5') {
+    const v = VOCABS[st.vocabIdx % VOCABS.length];
+    let topY = drawPersistentTopbar(ctx);
+    if (!topY) { drawHeaderV2(ctx, '5/7', L('背单词', 'VOCAB'), v.p); topY = 22; }
+    else { ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'right'; ctx.fillText(v.p, 196, topY + 12); ctx.textAlign = 'left'; }
+    ctx.font = '900 28px "Helvetica Neue", Arial, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(v.w, 100, topY + 38);
+    ctx.font = '600 13px Arial, sans-serif';
+    ctx.fillText(v.ph, 100, topY + 56);
+    ctx.textAlign = 'left';
+    ctx.fillRect(8, topY + 62, 184, 2);
+    if (st.vocabMasked) {
+      ctx.lineWidth = 2; ctx.strokeRect(16, topY + 84, 168, 48);
+      ctx.font = '800 16px "PingFang SC", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(L('点击显示释义', 'TAP TO SHOW'), 100, topY + 114);
+      ctx.textAlign = 'left';
+    } else {
+      ctx.font = '800 17px "PingFang SC", sans-serif';
+      wrapText(ctx, v.m, 8, topY + 88, 184, 22, 2);
+      ctx.fillStyle = '#000'; ctx.fillRect(6, 162, 90, 32);
+      ctx.fillStyle = '#fff'; ctx.font = '800 16px "PingFang SC", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(L('认识', 'KNOW'), 51, 184);
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.strokeRect(104, 162, 90, 32);
+      ctx.fillStyle = '#000'; ctx.fillText(L('重背', 'AGAIN'), 149, 184);
+      ctx.textAlign = 'left';
+    }
+  }
+  else if (mode === '6') {
+    for (let y = 0; y < 200; y += 2)
+      for (let x = 0; x < 200; x += 2)
+        if ((x + y) % 4 === 0 && y < 120) ctx.fillRect(x, y, 1, 1);
+    if (st.photoIdx === 0) {
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(150, 44, 22, 0, Math.PI * 2); ctx.fill(); ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.moveTo(0, 150); ctx.lineTo(64, 78); ctx.lineTo(126, 136); ctx.lineTo(172, 92); ctx.lineTo(200, 126); ctx.lineTo(200, 200); ctx.lineTo(0, 200); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(20, 174); ctx.lineTo(86, 174); ctx.moveTo(116, 184); ctx.lineTo(180, 184); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 200, 200);
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.moveTo(46, 70); ctx.lineTo(66, 26); ctx.lineTo(92, 56); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(154, 70); ctx.lineTo(134, 26); ctx.lineTo(108, 56); ctx.fill();
+      ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(100, 100, 56, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.arc(80, 92, 7, 0, Math.PI * 2); ctx.arc(120, 92, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(94, 108); ctx.lineTo(106, 108); ctx.lineTo(100, 116); ctx.fill();
+    }
+    if (st.photoOverlay) {
+      ctx.fillStyle = '#000'; ctx.fillRect(114, 168, 82, 28);
+      ctx.fillStyle = '#fff'; ctx.font = '800 18px ui-monospace, monospace'; ctx.textAlign = 'center';
+      ctx.fillText('15:40', 155, 188); ctx.textAlign = 'left';
+    }
+  }
+  else if (mode === '7') {
+    const items = [
+      { label: L('配网后台', 'WiFi QR'),   type: 'nav' },
+      { label: L('同步资源', 'Sync Pi'),   type: 'nav' },
+      { label: L('联网方式', 'Network'),   type: 'val', val: st.netMode === 1 ? L('仅WiFi', 'WiFi') : (st.netMode === 2 ? L('仅蓝牙', 'BLE') : L('自动', 'Auto')) },
+      { label: L('系统语言', 'Language'),  type: 'val', val: st.lang === 'zh' ? '中文' : 'EN' },
+      { label: L('顶部状态栏', 'Top Bar'), type: 'toggle', on: st.topbarOn },
+      { label: L('屏幕外观', 'Theme'),     type: 'val', val: st.darkMode ? L('深色', 'Dark') : L('浅色', 'Light') },
+      { label: L('屏幕旋转', 'Rotate'),    type: 'val', val: `${st.rotation * 90}°` },
+      { label: L('系统字号', 'Sys Font'),  type: 'val', val: `${st.bookSize}px` },
+      { label: L('字体样式', 'Typeface'),  type: 'val', val: FONT_STYLES[st.fontIdx % FONT_STYLES.length] },
+      { label: L('单词词库', 'Vocab'),     type: 'val', val: VOCAB_DECKS[st.deckIdx % VOCAB_DECKS.length] },
+      { label: L('时钟刷新', 'Refresh'),   type: 'val', val: `${st.refreshMin}${L('分', 'm')}` },
+      { label: L('夜间省电', 'Night'),     type: 'toggle', on: st.nightSaver },
+      { label: L('自动休眠', 'Sleep'),     type: 'val', val: `${st.sleepSec}${L('秒', 's')}` },
+      { label: L('自动锁屏', 'AutoLock'),  type: 'val', val: st.lockCoverMin === 0 ? L('关闭', 'OFF') : `${st.lockCoverMin}${L('分', 'm')}` },
+      { label: L('语音音量', 'Volume'),    type: 'val', val: st.volume === 0 ? L('静音', 'MUTE') : `${st.volume}%` },
+      { label: L('板载指示灯', 'LED'),     type: 'toggle', on: st.ledEn },
+      { label: L('清残影', 'Clean'),       type: 'nav' },
+      { label: L('固件更新', 'OTA FW'),    type: 'nav' },
+      { label: L('关于本机', 'About'),     type: 'nav' },
+    ];
+    const total = items.length;
+    const vis = st.bookSize <= 16 ? 6 : (st.bookSize >= 24 ? 4 : 5);
+    const cur = st.setIdx % total;
+    const start = Math.max(0, Math.min(cur - Math.floor(vis / 2), total - vis));
+    let listY = 24;
+    if (st.topbarOn) {
+      drawPersistentTopbar(ctx);
+      ctx.font = '700 12px "PingFang SC", sans-serif';
+      ctx.fillText(L('系统设置', 'SETTINGS'), 6, 30);
+      ctx.textAlign = 'right'; ctx.font = '700 11px ui-monospace, monospace';
+      ctx.fillText(`${cur + 1}/${total}`, 192, 30); ctx.textAlign = 'left';
+      ctx.fillRect(0, 34, 200, 1);
+      listY = 35;
+    } else {
+      drawHeaderV2(ctx, '7/7', L('系统设置', 'SETTINGS'), `${cur + 1}/${total}`);
+    }
+    const rowH = Math.floor((200 - listY) / vis);
+
+    for (let row = 0; row < vis; row++) {
+      const idx = start + row, it = items[idx], y = listY + row * rowH, sel = (idx === cur);
+      if (sel) { ctx.fillStyle = '#000'; ctx.fillRect(0, y, 193, rowH - 1); ctx.fillStyle = '#fff'; }
+      else ctx.fillStyle = '#000';
+      ctx.font = '700 15px "PingFang SC", sans-serif';
+      ctx.fillText(it.label, 6, y + Math.floor(rowH / 2) + 5);
+
+      if (it.type === 'nav') {
+        ctx.font = '900 18px Arial, sans-serif'; ctx.textAlign = 'right';
+        ctx.fillText('›', 186, y + Math.floor(rowH / 2) + 6); ctx.textAlign = 'left';
+      } else if (it.type === 'val') {
+        ctx.font = '700 12px "PingFang SC", ui-monospace, sans-serif';
+        const tw = ctx.measureText(it.val).width + 12, bx = 188 - tw, by = y + Math.floor((rowH - 20) / 2);
+        ctx.strokeStyle = sel ? '#fff' : '#000'; ctx.lineWidth = 1.8; ctx.strokeRect(bx, by, tw, 20);
+        ctx.textAlign = 'center'; ctx.fillText(it.val, bx + tw / 2, by + 14); ctx.textAlign = 'left';
+      } else if (it.type === 'toggle') {
+        const tx = 154, ty = y + Math.floor((rowH - 18) / 2), tw = 34, th = 18;
+        ctx.strokeStyle = sel ? '#fff' : '#000'; ctx.lineWidth = 2; ctx.strokeRect(tx, ty, tw, th);
+        if (it.on) {
+          ctx.fillStyle = sel ? '#fff' : '#000'; ctx.fillRect(tx + 2, ty + 2, tw - 4, th - 4);
+          ctx.fillStyle = sel ? '#000' : '#fff'; ctx.fillRect(tx + tw - 14, ty + 4, 10, th - 8);
+        } else {
+          ctx.fillStyle = sel ? '#fff' : '#000'; ctx.fillRect(tx + 4, ty + 4, 10, th - 8);
+        }
+      }
+      if (!sel && row < vis - 1) { ctx.fillStyle = '#000'; ctx.fillRect(4, y + rowH - 1, 188, 1); }
+    }
+    const sbH = 200 - listY - 2;
+    ctx.fillStyle = '#cbd5e1'; ctx.fillRect(196, listY + 1, 2, sbH);
+    const thumbH = Math.max(18, Math.round((vis / total) * sbH));
+    const thumbY = listY + 1 + Math.round((start / (total - vis)) * (sbH - thumbH));
+    ctx.fillStyle = '#000'; ctx.fillRect(195, thumbY, 4, thumbH);
+  }
+  else if (mode === '7b') {
+    drawHeaderV2(ctx, '7B', L('扫码配网', 'QR SETUP'), 'WiFi');
+    const ox = 42, oy = 28, sz = 116;
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.strokeRect(ox, oy, sz, sz);
+    const drawFinder = (fx, fy) => {
+      ctx.fillStyle = '#000'; ctx.fillRect(fx, fy, 26, 26);
+      ctx.fillStyle = '#fff'; ctx.fillRect(fx + 4, fy + 4, 18, 18);
+      ctx.fillStyle = '#000'; ctx.fillRect(fx + 8, fy + 8, 10, 10);
+    };
+    drawFinder(ox + 5, oy + 5); drawFinder(ox + 85, oy + 5); drawFinder(ox + 5, oy + 85);
+    ctx.fillStyle = '#000';
+    for (let r = 0; r < 17; r++)
+      for (let c = 0; c < 17; c++) {
+        if ((r < 6 && c < 6) || (r < 6 && c > 10) || (r > 10 && c < 6)) continue;
+        if (((r * 7 + c * 13 + r * c) % 3) === 0) ctx.fillRect(ox + 7 + c * 6, oy + 7 + r * 6, 5, 5);
+      }
+    ctx.font = '800 13px ui-monospace, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('http://epaper-hub.local:8080', 100, 166);
+    ctx.font = '700 12px "PingFang SC", sans-serif';
+    ctx.fillText(L('长按BOOT重配网', 'Long BOOT: Re-WiFi'), 100, 186);
+    ctx.textAlign = 'left';
+  }
+
+  // Apply Dark Mode inversion (exempt Photo Frame & QR Code just like real v3 firmware!)
+  if (st.darkMode && mode !== '6' && mode !== '7b') {
+    const img = ctx.getImageData(0, 0, 200, 200);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = 255 - d[i]; d[i + 1] = 255 - d[i + 1]; d[i + 2] = 255 - d[i + 2];
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  ctx.restore();
+}
+
+function renderMain(flashType) {
+  const c = document.getElementById('main-epd');
+  const ctx = c.getContext('2d');
+  if (flashType) {
+    c.classList.add(flashType === 'full' ? 'flash-full' : 'flash-part');
+    setTimeout(() => c.classList.remove('flash-full', 'flash-part'), flashType === 'full' ? 140 : 70);
+  }
+  c.style.transform = `rotate(${S.rotation * 90}deg)`;
+  drawScreen(ctx, S.mode, S);
+  const m = MODES.find(x => x.id === S.mode);
+  document.getElementById('p-title').textContent = m.title;
+  document.getElementById('book-size-ctrl').style.display = (S.mode === '4') ? 'flex' : 'none';
+  document.getElementById('p-info').innerHTML = '<strong>v0.9 实机特性：</strong><ul>' + INFO[S.mode].map(i => `<li>${i}</li>`).join('') + '</ul>';
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.id === S.mode));
+  syncToolbarLabels();
+  if (!document.getElementById('view-gallery').classList.contains('hidden')) renderGallery();
+}
+
+function syncToolbarLabels() {
+  document.getElementById('lang-btn').textContent = '语言：' + (S.lang === 'zh' ? '中文' : 'EN');
+  const tb = document.getElementById('topbar-btn');
+  tb.textContent = '顶栏：' + (S.topbarOn ? '开' : '关');
+  tb.classList.toggle('active', S.topbarOn);
+  const nb = document.getElementById('net-btn');
+  const netLabels = { wifi: '网络：Wi-Fi', ble: '网络：BLE', off: '网络：断开' };
+  nb.textContent = netLabels[S.netState] || '网络：Wi-Fi';
+  nb.classList.toggle('active', S.netState !== 'off');
+  const dk = document.getElementById('dark-btn');
+  dk.textContent = '外观：' + (S.darkMode ? '深色' : '浅色');
+  dk.classList.toggle('active', S.darkMode);
+  document.getElementById('rot-btn').textContent = `旋转：${S.rotation * 90}°`;
+}
+
+function toggleLang() { S.lang = S.lang === 'zh' ? 'en' : 'zh'; renderMain('part'); log('切换系统语言 → ' + (S.lang === 'zh' ? '中文' : 'EN')); }
+function toggleTopbar() { S.topbarOn = !S.topbarOn; renderMain('part'); log('顶部常驻状态栏 → ' + (S.topbarOn ? '显示' : '隐藏')); }
+function cycleNet() {
+  const order = ['wifi', 'ble', 'off'];
+  S.netState = order[(order.indexOf(S.netState) + 1) % order.length];
+  renderMain('part');
+  log('顶栏网络图标预览 → ' + S.netState.toUpperCase());
+}
+function toggleDark() { S.darkMode = !S.darkMode; renderMain('full'); log('屏幕外观 → ' + (S.darkMode ? '深色反色' : '浅色白底')); }
+function cycleRot() { S.rotation = (S.rotation + 1) % 4; renderMain('full'); log(`屏幕旋转 → ${S.rotation * 90}°`); }
+
+function selectMode(id, flashType = 'full') { S.mode = id; renderMain(flashType); log('切换：' + MODES.find(x => x.id === id).title); }
+function pressPWR() {
+  const cycle = ['1','2a','3','4','5','6','7'];
+  const base = S.mode.startsWith('2') ? '2a' : (S.mode === '7b' ? '7' : S.mode);
+  selectMode(cycle[(cycle.indexOf(base) + 1) % cycle.length], 'full');
+}
+function pressPWRDouble() {
+  selectMode(S.mode === '7' ? '1' : '7', 'full');
+  log(S.mode === '7' ? '双击 PWR → 直达系统设置' : '双击 PWR → 回到时钟首页');
+}
+
+function pressBOOT(type) {
+  if (S.mode === '1') {
+    if (type === 'short') { S.temp = (24.0 + Math.random() * 0.9).toFixed(1); S.hum = String(Math.floor(45 + Math.random() * 7)); renderMain('part'); }
+    else { S.weatherIdx = (S.weatherIdx + 1) % WEATHER_SAMPLES.length; renderMain('part'); log('切换天气图标预览：' + WEATHER_SAMPLES[S.weatherIdx].zh); }
+  } else if (S.mode === '2a') {
+    if (type === 'double') selectMode('2b', 'part'); else renderMain('part');
+  } else if (S.mode === '2b') {
+    if (type === 'double') selectMode('2c', 'part');
+    else { S.hostIdx = (S.hostIdx + 1) % HOSTS.length; renderMain('part'); }
+  } else if (S.mode === '2c') {
+    if (type === 'double') selectMode('2d', 'part'); else renderMain('part');
+  } else if (S.mode === '2d') {
+    if (type === 'double') selectMode('2a', 'part'); else renderMain('part');
+  } else if (S.mode === '3') {
+    S.voiceState = (S.voiceState + 1) % 3; renderMain('part');
+  } else if (S.mode === '4') {
+    S.bookPage = 1 - S.bookPage; renderMain('part');
+  } else if (S.mode === '5') {
+    if (type === 'short') {
+      if (S.vocabMasked) S.vocabMasked = false;
+      else { S.vocabIdx = (S.vocabIdx + 1) % VOCABS.length; S.vocabMasked = true; }
+      renderMain('part');
+    } else if (type === 'double') {
+      S.vocabIdx = (S.vocabIdx + 1) % VOCABS.length; S.vocabMasked = true; renderMain('part');
+    } else log('喇叭朗读：' + VOCABS[S.vocabIdx].w);
+  } else if (S.mode === '6') {
+    if (type === 'short') { S.photoIdx = 1 - S.photoIdx; renderMain('full'); }
+    else if (type === 'double') { S.photoOverlay = !S.photoOverlay; renderMain('part'); }
+    else log('已设为关机待机封面 ✓');
+  } else if (S.mode === '7') {
+    const N = 19;
+    if (type === 'short') { S.setIdx = (S.setIdx + 1) % N; renderMain('part'); }
+    else if (type === 'double') { S.setIdx = (S.setIdx + N - 1) % N; renderMain('part'); }
+    else if (type === 'long') {
+      const i = S.setIdx % N;
+      if (i === 0) selectMode('7b', 'full');
+      else if (i === 1) log('正在从 epaper-hub.local 同步书库/字库/词库/相册/模式顺序...');
+      else if (i === 2) { S.netMode = (S.netMode + 1) % 3; S.netState = S.netMode === 2 ? 'ble' : 'wifi'; renderMain('part'); }
+      else if (i === 3) toggleLang();
+      else if (i === 4) toggleTopbar();
+      else if (i === 5) toggleDark();
+      else if (i === 6) cycleRot();
+      else if (i === 7) { S.bookSize = S.bookSize === 16 ? 20 : (S.bookSize === 20 ? 24 : 16); renderMain('part'); }
+      else if (i === 8) { S.fontIdx = (S.fontIdx + 1) % FONT_STYLES.length; renderMain('part'); }
+      else if (i === 9) { S.deckIdx = (S.deckIdx + 1) % VOCAB_DECKS.length; renderMain('part'); }
+      else if (i === 10) { S.refreshMin = S.refreshMin === 1 ? 5 : (S.refreshMin === 5 ? 15 : 1); renderMain('part'); }
+      else if (i === 11) { S.nightSaver = !S.nightSaver; renderMain('part'); }
+      else if (i === 12) { S.sleepSec = S.sleepSec === 15 ? 30 : (S.sleepSec === 30 ? 60 : (S.sleepSec === 60 ? 180 : 15)); renderMain('part'); }
+      else if (i === 13) { S.lockCoverMin = S.lockCoverMin === 0 ? 5 : (S.lockCoverMin === 5 ? 15 : (S.lockCoverMin === 15 ? 30 : (S.lockCoverMin === 30 ? 60 : 0))); renderMain('part'); }
+      else if (i === 14) { S.volume = S.volume === 0 ? 40 : (S.volume === 40 ? 70 : (S.volume === 70 ? 100 : 0)); renderMain('part'); }
+      else if (i === 15) { S.ledEn = !S.ledEn; renderMain('part'); }
+      else if (i === 16) renderMain('full');
+      else if (i === 17) log('OTA 检查更新：epaper-hub.local/api/v1/ota/latest（A/B 双槽回滚防变砖）');
+      else log('关于本机：ESP32-S3FH4R2 · FW v0.9[A] · WDT 30s · BLE 5.0 · epaper-hub.local:8080');
+    }
+  } else if (S.mode === '7b') {
+    selectMode('7', 'part');
+  }
+}
+
+function setBookSize(sz) {
+  S.bookSize = sz;
+  document.querySelectorAll('#book-size-ctrl .btn').forEach(b => b.classList.toggle('active', b.textContent.startsWith(sz + 'px')));
+  renderMain('part');
+}
+function log(msg) { document.getElementById('log-bar').textContent = msg; }
+function toggleScale() {
+  const scales = [{ px: 360, label: '缩放：1.8×' }, { px: 200, label: '缩放：1:1' }, { px: 106, label: '缩放：实机 1.54"' }];
+  S.scaleMode = (S.scaleMode + 1) % scales.length;
+  const sc = scales[S.scaleMode];
+  const c = document.getElementById('main-epd');
+  c.style.width = sc.px + 'px'; c.style.height = sc.px + 'px';
+  document.getElementById('scale-btn').textContent = sc.label;
+}
+function setView(v) {
+  document.getElementById('view-single').classList.toggle('hidden', v !== 'single');
+  document.getElementById('view-gallery').classList.toggle('hidden', v !== 'gallery');
+  document.getElementById('view-single-btn').classList.toggle('active', v === 'single');
+  document.getElementById('view-gallery-btn').classList.toggle('active', v === 'gallery');
+  if (v === 'gallery') renderGallery();
+}
+function renderGallery() {
+  const g = document.getElementById('view-gallery');
+  g.innerHTML = '';
+  MODES.forEach(m => {
+    const card = document.createElement('div');
+    card.className = 'g-item';
+    card.onclick = () => { selectMode(m.id, null); setView('single'); };
+    card.innerHTML = `<div class="g-bezel"><canvas width="200" height="200" style="width:200px;height:200px;display:block;background:#fff;transform:rotate(${S.rotation*90}deg)"></canvas></div><div class="g-title">${m.label}</div><div class="g-sub">点击进入交互预览</div>`;
+    g.appendChild(card);
+    drawScreen(card.querySelector('canvas').getContext('2d'), m.id, S);
+  });
+}
+
+const tabWrap = document.getElementById('tabs');
+MODES.forEach(m => {
+  const b = document.createElement('button');
+  b.className = 'tab'; b.dataset.id = m.id; b.textContent = m.label;
+  b.onclick = () => { selectMode(m.id); setView('single'); };
+  tabWrap.appendChild(b);
+});
+
+document.addEventListener('keydown', e => {
+  const i = MODES.findIndex(m => m.id === S.mode);
+  if (e.key === 'ArrowRight') selectMode(MODES[(i + 1) % MODES.length].id, 'part');
+  else if (e.key === 'ArrowLeft') selectMode(MODES[(i - 1 + MODES.length) % MODES.length].id, 'part');
+  else if (e.key === ' ') { e.preventDefault(); pressBOOT('short'); }
+});
+
+renderMain();
+</script>
+</body>
+</html>

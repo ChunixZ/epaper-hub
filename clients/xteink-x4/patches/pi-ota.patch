@@ -1,0 +1,227 @@
+--- a/src/activities/settings/OtaUpdateActivity.cpp
++++ b/src/activities/settings/OtaUpdateActivity.cpp
+@@ -27,10 +27,9 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
+   requestUpdateAndWait();
+ 
+   const auto res = updater.checkForUpdate();
+-  // NO_UPDATE here means the release carries no firmware asset for this board
+-  // (expected until per-board assets are published) — not a failure.
++  // X4 distinguishes missing channels, same versions and older offers.
+   if (res == OtaUpdater::NO_UPDATE) {
+-    LOG_DBG("OTA", "No firmware asset for this board in latest release");
++    LOG_DBG("OTA", "No installable release");
+     {
+       RenderLock lock(*this);
+       state = NO_UPDATE;
+@@ -41,6 +40,10 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
+     LOG_DBG("OTA", "Update check failed: %d", res);
+     {
+       RenderLock lock(*this);
++      if (res == OtaUpdater::HUB_AUTH_ERROR) failedDetail = "Check device token";
++      if (res == OtaUpdater::HTTP_ERROR && epaper_hub::usesHubOta()) failedDetail = "Gateway unavailable";
++      if (res == OtaUpdater::HUB_CONFIG_ERROR) failedDetail = "Set up epaper-hub.json";
++      if (res == OtaUpdater::HUB_INTEGRITY_ERROR) failedDetail = "Invalid ePaper Hub signature";
+       state = FAILED;
+     }
+     return;
+@@ -128,7 +131,7 @@ void OtaUpdateActivity::render(RenderLock&&) {
+     // Cancel/Update popup doesn't cover it (same layout as ConfirmationActivity).
+     const int infoTop = pageHeight / 6;
+     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, infoTop,
+-                      (std::string(tr(STR_CURRENT_VERSION)) + CROSSPOINT_VERSION).c_str());
++                      (std::string(tr(STR_CURRENT_VERSION)) + updater.getCurrentVersion()).c_str());
+     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, infoTop + height + metrics.verticalSpacing,
+                       (std::string(tr(STR_NEW_VERSION)) + updater.getLatestVersion()).c_str());
+ 
+@@ -150,7 +153,13 @@ void OtaUpdateActivity::render(RenderLock&&) {
+         UI_10_FONT_ID, y,
+         (std::to_string(updater.getProcessedSize()) + " / " + std::to_string(updater.getTotalSize())).c_str());
+   } else if (state == NO_UPDATE) {
+-    renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_NO_UPDATE), true, EpdFontFamily::BOLD);
++    if (updater.getCheckDetail().empty()) {
++      renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_NO_UPDATE), true, EpdFontFamily::BOLD);
++    } else {
++      renderer.drawCenteredText(UI_10_FONT_ID, top - height, updater.getCurrentVersion().c_str(), true,
++                                EpdFontFamily::BOLD);
++      renderer.drawCenteredText(UI_10_FONT_ID, top + metrics.verticalSpacing, updater.getCheckDetail().c_str());
++    }
+     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+   } else if (state == FAILED) {
+@@ -192,7 +201,8 @@ void OtaUpdateActivity::runUpdateInstall() {
+     LOG_DBG("OTA", "Update failed: %d", res);
+     {
+       RenderLock lock(*this);
+-      failedDetail = res == OtaUpdater::WRONG_DEVICE_ERROR ? tr(STR_FIRMWARE_WRONG_DEVICE) : nullptr;
++      if (res == OtaUpdater::WRONG_DEVICE_ERROR) failedDetail = tr(STR_FIRMWARE_WRONG_DEVICE);
++      if (res == OtaUpdater::HUB_INTEGRITY_ERROR) failedDetail = "Firmware verification failed";
+       state = FAILED;
+     }
+     requestUpdate();
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -43,6 +43,7 @@
+ #include "activities/Activity.h"
+ #include "activities/ActivityManager.h"
+ #include "activities/settings/SdFirmwareUpdateActivity.h"
++#include "activities/home/HubOta.h"
+ #include "components/UITheme.h"
+ #include "fontIds.h"
+ #include "platform/UsbSerialJtagHandoff.h"
+@@ -918,7 +919,14 @@ void loop() {
+     if (line.startsWith("CMD:")) {
+       String cmd = line.substring(4);
+       cmd.trim();
+-      if (cmd == "SCREENSHOT") {
++      if (cmd == "HUB_STATUS" && epaper_hub::usesHubOta()) {
++        // Read-only diagnostic. Do not read the SD card or expose credentials.
++        const auto heap = HalMemory::getInternalHeap();
++        logSerial.printf("HUB_STATUS version=%s release=%u heap=%u min_heap=%u uptime_ms=%lu wifi=%d\n",
++                         epaper_hub::currentVersion().c_str(), epaper_hub::currentRelease(),
++                         static_cast<unsigned>(heap.freeBytes), static_cast<unsigned>(heap.minFreeBytes),
++                         static_cast<unsigned long>(millis()), WiFi.status() == WL_CONNECTED);
++      } else if (cmd == "SCREENSHOT") {
+         const uint32_t bufferSize = display.getBufferSize();
+         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
+         uint8_t* buf = display.getFrameBuffer();
+--- a/src/network/OtaUpdater.cpp
++++ b/src/network/OtaUpdater.cpp
+@@ -23,6 +23,34 @@ constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-rea
+ }  // namespace
+ 
+ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
++  if (epaper_hub::usesHubOta()) {
++    updateAvailable = false;
++    latestVersion.clear();
++    checkDetail.clear();
++    const auto result = epaper_hub::checkRelease(hubRelease);
++    const std::string channel = hubRelease.config.beta ? "Beta" : "Stable";
++    switch (result) {
++      case epaper_hub::OtaCheck::Missing:
++        checkDetail = channel + ": not published (404)";
++        return NO_UPDATE;
++      case epaper_hub::OtaCheck::Ahead:
++      case epaper_hub::OtaCheck::Current:
++        checkDetail = channel + ": " + (result == epaper_hub::OtaCheck::Current
++                                            ? "up to date"
++                                            : "device ahead of r" + std::to_string(hubRelease.release));
++        return NO_UPDATE;
++      case epaper_hub::OtaCheck::Unauthorized: return HUB_AUTH_ERROR;
++      case epaper_hub::OtaCheck::Unconfigured: return HUB_CONFIG_ERROR;
++      case epaper_hub::OtaCheck::Unavailable: return HTTP_ERROR;
++      case epaper_hub::OtaCheck::InvalidManifest: return HUB_INTEGRITY_ERROR;
++      case epaper_hub::OtaCheck::Ready:
++        latestVersion = "ePaper Hub " + hubRelease.version;
++        otaSize = totalSize = hubRelease.size;
++        updateAvailable = true;
++        return OK;
++    }
++    return INTERNAL_UPDATE_ERROR;
++  }
+   LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
+ 
+   // Stream the ~32KB release JSON straight into the parser as it arrives.
+@@ -92,6 +120,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
+ }
+ 
+ bool OtaUpdater::isUpdateNewer() const {
++  if (epaper_hub::usesHubOta()) return updateAvailable && hubRelease.release > epaper_hub::currentRelease();
+   if (!updateAvailable || latestVersion.empty() || latestVersion == CROSSPOINT_VERSION) {
+     return false;
+   }
+@@ -134,6 +163,11 @@ bool OtaUpdater::isUpdateNewer() const {
+   return false;
+ }
+ 
++std::string OtaUpdater::getCurrentVersion() const {
++  if (epaper_hub::usesHubOta()) return "ePaper Hub " + epaper_hub::currentVersion();
++  return CROSSPOINT_VERSION;
++}
++
+ const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }
+ 
+ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgress, void* ctx) {
+@@ -152,8 +186,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
+     return INTERNAL_UPDATE_ERROR;
+   }
+ 
++  const bool hub = epaper_hub::usesHubOta();
++  if (hub && otaSize > updatePartition->size) return WRONG_DEVICE_ERROR;
+   esp_ota_handle_t otaHandle = 0;
+-  esp_err_t esp_err = esp_ota_begin(updatePartition, OTA_SIZE_UNKNOWN, &otaHandle);
++  esp_err_t esp_err = esp_ota_begin(updatePartition, hub ? otaSize : OTA_SIZE_UNKNOWN, &otaHandle);
+   if (esp_err != ESP_OK) {
+     LOG_ERR("OTA", "esp_ota_begin failed: %s", esp_err_to_name(esp_err));
+     return INTERNAL_UPDATE_ERROR;
+@@ -174,7 +210,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
+   // the inactive OTA slot, but esp_ota_abort() below means it never becomes
+   // the boot target.
+   board_tag::Scanner tagScanner;
+-  const bool fetchOk = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
++  const auto writeChunk = [&](const uint8_t* data, size_t len) {
+     if (hdrLen < sizeof(hdr)) {
+       const size_t take = std::min(len, sizeof(hdr) - hdrLen);
+       std::memcpy(hdr + hdrLen, data, take);
+@@ -212,7 +248,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
+       }
+     }
+     return true;
+-  });
++  };
++  bool integrityError = false;
++  const bool fetchOk = hub ? epaper_hub::downloadRelease(hubRelease, writeChunk, integrityError)
++                           : HttpDownloader::fetchUrl(otaUrl, writeChunk);
+ 
+   if (wrongChip || tagScanner.mismatch()) {
+     LOG_ERR("OTA", "Firmware install aborted: wrong device");
+@@ -220,6 +259,11 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
+     return WRONG_DEVICE_ERROR;
+   }
+ 
++  if (integrityError) {
++    esp_ota_abort(otaHandle);
++    return HUB_INTEGRITY_ERROR;
++  }
++
+   if (!fetchOk || !flashOk) {
+     LOG_ERR("OTA", "Firmware install failed (%s)", flashOk ? "download" : "flash write");
+     esp_ota_abort(otaHandle);
+--- a/src/network/OtaUpdater.h
++++ b/src/network/OtaUpdater.h
+@@ -2,6 +2,8 @@
+ 
+ #include <string>
+ 
++#include "activities/home/HubOta.h"
++
+ class OtaUpdater {
+   bool updateAvailable = false;
+   std::string latestVersion;
+@@ -9,6 +11,8 @@ class OtaUpdater {
+   size_t otaSize = 0;
+   size_t processedSize = 0;
+   size_t totalSize = 0;
++  epaper_hub::OtaRelease hubRelease;
++  std::string checkDetail;
+ 
+  public:
+   using ProgressCallback = void (*)(void* ctx);
+@@ -22,6 +26,9 @@ class OtaUpdater {
+     INTERNAL_UPDATE_ERROR,
+     OOM_ERROR,
+     WRONG_DEVICE_ERROR,
++    HUB_CONFIG_ERROR,
++    HUB_AUTH_ERROR,
++    HUB_INTEGRITY_ERROR,
+   };
+ 
+   size_t getOtaSize() const { return otaSize; }
+@@ -32,6 +39,8 @@ class OtaUpdater {
+ 
+   OtaUpdater() = default;
+   bool isUpdateNewer() const;
++  const std::string& getCheckDetail() const { return checkDetail; }
++  std::string getCurrentVersion() const;
+   const std::string& getLatestVersion() const;
+   OtaUpdaterError checkForUpdate();
+   OtaUpdaterError installUpdate(ProgressCallback onProgress = nullptr, void* ctx = nullptr);

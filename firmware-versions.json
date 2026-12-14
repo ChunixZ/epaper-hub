@@ -1,0 +1,19 @@
+[
+  {"version": "v0.9.5", "model": "xteink-x4", "release": 4},
+  {"version": "v0.9.6", "model": "waveshare-154"},
+  {"version": "v0.9.7", "model": "xteink-x4", "release": 5},
+  {"version": "v0.9.8", "model": "xteink-x4", "release": 6},
+  {"version": "v0.9.9", "model": "xteink-x4", "release": 7},
+  {"version": "v0.9.10", "model": "xteink-x4", "release": 8},
+  {"version": "v0.9.11", "model": "xteink-x4", "release": 9},
+  {"version": "v0.9.12", "model": "xteink-x4", "release": 10},
+  {"version": "v0.9.13", "model": "xteink-x4", "release": 11},
+  {"version": "v0.9.14", "model": "xteink-x4", "release": 12},
+  {"version": "v0.9.15", "model": "xteink-x4", "release": 13},
+  {"version": "v0.9.16", "model": "waveshare-154"},
+  {"version": "v0.9.17", "model": "xteink-x4", "release": 14},
+  {"version": "v0.9.18", "model": "xteink-x4", "release": 15},
+  {"version": "v0.9.19", "model": "xteink-x4", "release": 16},
+  {"version": "v0.9.20", "model": "xteink-x4", "release": 17},
+  {"version": "v0.9.21", "model": "waveshare-154"}
+]

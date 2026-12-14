@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>ePaper Hub</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>使用低功耗蓝牙 (BLE) 连接 ePaper Hub 墨水屏，实现后台 ZeroTier 网络中转、手机相册直推与蓝牙免热点配网。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>访问局域网或 ZeroTier 私有内网中的树莓派 ePaper Hub 网关（如 epaper-hub.local:8080）。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>从相册选择照片转换为 200×200 黑白 1-bit 抖动图并直接推送到墨水屏显示。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>使用 iPhone 麦克风进行语音提问、控制小米米家设备与记录桌面便签。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>将你的中文或英文语音实时转为文字发送给树莓派 AI 语音助手。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+</dict>
+</plist>

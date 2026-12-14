@@ -1,0 +1,32 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "bsp_power.c"
+        "bsp_epd.c"
+        "bsp_sensors.c"
+        "bsp_sdcard.c"
+        "bsp_buttons.c"
+        "bsp_audio.c"
+        "qr_v3.c"
+        "ui_gfx.c"
+        "wifi_portal.c"
+        "ota_updater.c"
+        "ble_bridge.c"
+        "diag_log.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        driver
+        esp_adc
+        esp_wifi
+        esp_http_client
+        esp_http_server
+        esp_netif
+        nvs_flash
+        fatfs
+        sdmmc
+        json
+        esp_timer
+        app_update
+        mbedtls
+        bt
+)
