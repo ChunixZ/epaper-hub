@@ -17,5 +17,5 @@ void bsp_buttons_init(uint64_t wake_mask, bool discard_wake_press);
 void bsp_buttons_discard_boot_events(void);
 void bsp_buttons_wait_boot_release(void);
 void bsp_buttons_wait_all_release(void);
-bool bsp_buttons_any_pressed(void);
+bool bsp_buttons_has_activity(void);
 btn_event_t bsp_buttons_poll(uint32_t timeout_ms);

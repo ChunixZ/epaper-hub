@@ -6,6 +6,12 @@ All notable changes to **ePaper Hub** are documented here.
 
 - Built a read-only X4 USB tool for firmware status, filtered logs and framebuffer capture.
 
+## [v0.9.22] - 2026-12-15
+
+- Keep the Waveshare clock footer readable during weather sync and when the gateway reports an alert.
+- Move up the bookshelf with a double tap, open a book with a hold, and defer full refreshes while browsing the list.
+- Recognize a held second tap as a long press and widen the window for two short taps.
+
 ## [v0.9.21] - 2026-12-15
 
 - Hold the lower button on the Waveshare 1.54 to return to the clock. Hold both buttons to show the lock cover and power off.

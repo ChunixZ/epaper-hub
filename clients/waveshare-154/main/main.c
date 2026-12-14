@@ -34,6 +34,7 @@
 static const char *TAG __attribute__((unused)) = "epaper_hub";
 
 #define L(zh, en) (s_net_cfg.lang == 0 ? (zh) : (en))
+#define PARTIAL_REFRESH_LIMIT 12
 
 typedef enum {
     MODE_CLOCK = 0,
@@ -593,6 +594,12 @@ static int draw_persistent_topbar(uint8_t bat_pct, const rtc_datetime_t *dt) {
 // Mode 1: BIG Full-Bleed Clock + Indoor SHTC3 + Outdoor Weather
 // ============================================================================
 
+static void draw_clock_footer(const char *message) {
+    gfx_rect(s_fb, 0, 182, EPD_WIDTH, 18, false, true);
+    gfx_hline(s_fb, 6, 182, EPD_WIDTH - 12, true);
+    gfx_text_ui(s_fb, 6, 186, message, 12, true);
+}
+
 static void render_mode_clock(float temp_c, float hum_pct, uint8_t bat_pct, const rtc_datetime_t *dt) {
     gfx_clear(s_fb, true);
     char date_str[32];
@@ -627,7 +634,7 @@ static void render_mode_clock(float temp_c, float hum_pct, uint8_t bat_pct, cons
     int tw_l = gfx_med_digits_width(tbuf);
     gfx_draw_med_digits(s_fb, (99 - tw_l) / 2, py + 24, tbuf, true);
     snprintf(tbuf, sizeof(tbuf), "%s%.0f%%", L("湿", "RH "), hum_pct);
-    gfx_text_ui_center_in(s_fb, 0, 99, py + 58, tbuf, 16, true);
+    gfx_text_ui_center_in(s_fb, 0, 99, py + 55, tbuf, 16, true);
 
     // Right pane (x=101..199, strictly centered!): OUTDOOR Weather Icon + Temp + Range
     if (s_weather_valid) {
@@ -644,19 +651,17 @@ static void render_mode_clock(float temp_c, float hum_pct, uint8_t bat_pct, cons
         gfx_draw_med_digits(s_fb, 101 + (99 - tw_r) / 2, py + 24, tbuf, true);
 
         snprintf(tbuf, sizeof(tbuf), "%.0f~%.0f°", s_weather_min, s_weather_max);
-        gfx_text_ui_center_in(s_fb, 101, 99, py + 58, tbuf, 16, true);
+        gfx_text_ui_center_in(s_fb, 101, 99, py + 55, tbuf, 16, true);
     } else {
         gfx_draw_weather_icon(s_fb, 140, py, 1, true);
         gfx_text_ui_center_in(s_fb, 101, 99, py + 24, L("未配网", "NO WIFI"), 16, true);
-        gfx_text_ui_center_in(s_fb, 101, 99, py + 56, L("设置扫码", "MODE 7"), 16, true);
+        gfx_text_ui_center_in(s_fb, 101, 99, py + 55, L("设置扫码", "MODE 7"), 16, true);
     }
 
-    // High-contrast LAN Host Alert Strip at bottom when any server reports critical alert!
     if (s_alert_banner[0]) {
-        gfx_rect(s_fb, 0, 182, EPD_WIDTH, 18, true, true);
         char abuf[72];
         snprintf(abuf, sizeof(abuf), "! %s", s_alert_banner);
-        gfx_text_utf8_box(s_fb, 6, 184, 188, 16, abuf, false);
+        draw_clock_footer(abuf);
     }
 }
 
@@ -1187,6 +1192,8 @@ static int shelf_ensure_loaded(void) {
 }
 
 static void render_mode_book(uint8_t bat_pct, const rtc_datetime_t *dt) {
+    s_shelf_max_scroll = 0;
+    s_last_book_consumed = 0;
     ensure_sd_mounted();
     ensure_epf_font_loaded();
     gfx_clear(s_fb, true);
@@ -1229,7 +1236,6 @@ static void render_mode_book(uint8_t bat_pct, const rtc_datetime_t *dt) {
         if (nb > vis && start > nb - vis) start = nb - vis;
         if (nb <= vis) start = 0;
         int rh = (EPD_HEIGHT - top_y) / vis;
-        s_shelf_max_scroll = 0;
         int max_cols = (150 * 2) / (s_net_cfg.book_font_px >= 16 ? s_net_cfg.book_font_px : 16);
         for (int row = 0; row < vis && (start + row) < nb; row++) {
             int idx = start + row;
@@ -2106,8 +2112,7 @@ void app_main(void) {
     uint16_t mode_receipt = 0;
     bool stay_awake = true;
     int idle_rounds = 0;
-    uint32_t shelf_idle_ms = 0;
-    uint32_t ble_idle_ms = 0;
+    uint32_t idle_wait_ms = 0;
     bool prev_ble_ready = ble_is_connected();
     while (stay_awake) {
         (void)esp_task_wdt_reset();
@@ -2117,7 +2122,10 @@ void app_main(void) {
         // Keep telemetry + saved Wi-Fi list snapshot fresh for iPhone GET_STATUS queries
         update_ble_status_snapshot(bat_v, bat_pct, temp_c, hum_pct);
 
-        bool do_full = (s_partial_count == 0 || s_partial_count >= 12 || !bsp_epd_has_rtc_prev_frame());
+        bool browsing_shelf = s_mode == MODE_BOOK && s_bookshelf_open;
+        // Keep list navigation responsive and apply scheduled cleanup when leaving the shelf.
+        bool do_full = s_partial_count == 0 || !bsp_epd_has_rtc_prev_frame() ||
+                       (!browsing_shelf && s_partial_count >= PARTIAL_REFRESH_LIMIT);
         bool allow_invert = (s_mode != MODE_PHOTO);
         switch (s_mode) {
             case MODE_CLOCK:     render_mode_clock(temp_c, hum_pct, bat_pct, &dt); break;
@@ -2136,13 +2144,14 @@ void app_main(void) {
         }
         if (frame_ok) {
             ota_confirm_boot_valid();
-            s_partial_count = do_full ? 1 : (s_partial_count + 1);
+            if (do_full) s_partial_count = 1;
+            else if (s_partial_count < PARTIAL_REFRESH_LIMIT) s_partial_count++;
         }
         // On a quiet wake, update the visible clock before attempting network I/O.
         if (scheduled_sync) {
             scheduled_sync = false;
             wake_event = bsp_buttons_poll(0);
-            if (wake_event == BTN_EV_NONE && !bsp_buttons_any_pressed()) {
+            if (wake_event == BTN_EV_NONE && !bsp_buttons_has_activity()) {
                 if (clock_sync_due) s_sync_counter = 0;
                 bool connected = sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, false);
                 if (connected && s_mode == MODE_CLOCK) continue;
@@ -2160,23 +2169,25 @@ void app_main(void) {
         // 400ms BLE reverse-push polling slice while interactive BLE is enabled!
         uint32_t max_idle_ms = ((s_mode == MODE_CLOCK || s_mode == MODE_PHOTO) && !user_woke)
                                ? 1800U : ((uint32_t)s_net_cfg.sleep_sec * 1000U);
-        bool scrolling_shelf = (s_mode == MODE_BOOK && s_bookshelf_open && s_shelf_max_scroll > 0);
+        bool scrolling_shelf = browsing_shelf && s_shelf_scroll_cp < s_shelf_max_scroll;
         bool ble_listen = (user_woke && s_net_cfg.net_mode != 1);
 
         btn_event_t ev = wake_event;
         wake_event = BTN_EV_NONE;
         if (ev == BTN_EV_NONE && ((ble_listen && !scrolling_shelf) || s_mode == MODE_DASHBOARD)) {
-            while (ble_idle_ms < max_idle_ms) {
-                ev = bsp_buttons_poll(400U);
-                if (ev != BTN_EV_NONE) { ble_idle_ms = 0; break; }
-                ble_idle_ms += 400U;
+            while (idle_wait_ms < max_idle_ms) {
+                uint32_t slice = max_idle_ms - idle_wait_ms;
+                if (slice > 400U) slice = 400U;
+                ev = bsp_buttons_poll(slice);
+                if (ev != BTN_EV_NONE) break;
+                idle_wait_ms += slice;
                 if (s_mode == MODE_DASHBOARD && dash_collect_result()) break;
                 if (!ble_listen) continue;
 
                 // 1. Handle direct 0.5s BLE photo push from iPhone!
                 bool set_sb = false;
                 if (ble_bridge_take_pushed_photo(s_fb, &set_sb)) {
-                    ble_idle_ms = 0;
+                    idle_wait_ms = 0;
                     s_idle_accum_s = 0;
                     ensure_sd_mounted();
                     if (bsp_sdcard_is_mounted()) {
@@ -2200,7 +2211,7 @@ void app_main(void) {
                         free(s_dash_cache[i].json);
                         s_dash_cache[i] = (dashboard_cache_t){0};
                     }
-                    ble_idle_ms = 0;
+                    idle_wait_ms = 0;
                     s_idle_accum_s = 0;
                     const char *tip_hdr = L("配置已保存", "CONFIG SAVED");
                     const char *tip_sub = s_net_cfg.ssid[0] ? s_net_cfg.ssid : "BLE";
@@ -2234,7 +2245,7 @@ void app_main(void) {
                 // 3. Handle BLE reverse remote command from iPhone (lock / mode / desktop sticky note!)
                 ble_remote_cmd_t rcmd;
                 if (ble_bridge_take_remote_cmd(&rcmd)) {
-                    ble_idle_ms = 0;
+                    idle_wait_ms = 0;
                     s_idle_accum_s = 0;
                     if (strcmp(rcmd.cmd, "lock") == 0) {
                         power_off_with_cover(false, rcmd.request_id);
@@ -2297,41 +2308,33 @@ void app_main(void) {
                 bool cur_ble_ready = ble_is_connected();
                 if (cur_ble_ready != prev_ble_ready) {
                     prev_ble_ready = cur_ble_ready;
-                    ble_idle_ms = 0;
+                    idle_wait_ms = 0;
                     break;
                 }
             }
-            if (ev == BTN_EV_NONE && ble_idle_ms >= max_idle_ms) {
+            if (ev == BTN_EV_NONE && idle_wait_ms >= max_idle_ms) {
                 s_idle_accum_s += (uint32_t)(max_idle_ms / 1000U);
                 stay_awake = false;
             }
         } else if (ev == BTN_EV_NONE) {
-            uint32_t wait_ms = scrolling_shelf ? 1100U : max_idle_ms;
+            uint32_t wait_ms = idle_wait_ms < max_idle_ms ? max_idle_ms - idle_wait_ms : 0;
+            if (scrolling_shelf && wait_ms > 1100U) wait_ms = 1100U;
             ev = bsp_buttons_poll(wait_ms);
             if (ev == BTN_EV_NONE) {
-                if (scrolling_shelf) {
-                    shelf_idle_ms += wait_ms;
-                    if (shelf_idle_ms >= max_idle_ms) {
-                        s_idle_accum_s += (uint32_t)(max_idle_ms / 1000U);
-                        stay_awake = false;
-                    } else {
-                        s_shelf_scroll_cp += 2;
-                        if (s_shelf_scroll_cp > s_shelf_max_scroll + 2) s_shelf_scroll_cp = 0;
-                        continue;
-                    }
-                } else {
+                idle_wait_ms += wait_ms;
+                if (idle_wait_ms >= max_idle_ms) {
                     s_idle_accum_s += (uint32_t)(max_idle_ms / 1000U);
                     stay_awake = false;
+                } else if (scrolling_shelf) {
+                    s_shelf_scroll_cp += 2;
+                    if (s_shelf_scroll_cp > s_shelf_max_scroll) s_shelf_scroll_cp = s_shelf_max_scroll;
+                    continue;
                 }
-            } else {
-                shelf_idle_ms = 0;
-                s_idle_accum_s = 0;
             }
         }
         if (ev != BTN_EV_NONE) {
             user_woke = true;
-            shelf_idle_ms = 0;
-            ble_idle_ms = 0;
+            idle_wait_ms = 0;
             s_idle_accum_s = 0;
         }
         if (ev == BTN_EV_NONE || navigate_power_button(ev)) {
@@ -2341,11 +2344,10 @@ void app_main(void) {
         } else if (s_mode == MODE_CLOCK) {
             if (ev == BTN_EV_BOOT_DOUBLE) s_partial_count = 0;
             else if (ev == BTN_EV_BOOT_LONG) {
-                gfx_rect(s_fb, 0, 180, EPD_WIDTH, 20, true, true);
-                gfx_text_ui_center(s_fb, 184, L("正在同步天气时间...", "SYNCING..."), 12, false);
+                draw_clock_footer(L("正在同步天气时间...", "SYNCING..."));
                 flush_screen(false, true);
                 sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, true);
-                bsp_rtc_get_time(&dt);
+                continue;
             } else { read_env_safe(&temp_c, &hum_pct); bsp_rtc_get_time(&dt); }
         } else if (s_mode == MODE_DASHBOARD) {
             if (ev == BTN_EV_BOOT_DOUBLE) {
@@ -2383,19 +2385,16 @@ void app_main(void) {
                 if (s_bookshelf_open) {
                     if (s_shelf_cursor < 0) s_shelf_cursor = s_book_idx;
                     if (s_shelf_cursor >= nb) s_shelf_cursor = 0;
-                    if (ev == BTN_EV_BOOT_SHORT) { s_shelf_cursor = (s_shelf_cursor + 1) % nb; s_shelf_scroll_cp = 0; }
-                    else if (ev == BTN_EV_BOOT_LONG) {
+                    if (ev == BTN_EV_BOOT_SHORT || ev == BTN_EV_BOOT_DOUBLE) {
+                        int step = ev == BTN_EV_BOOT_SHORT ? 1 : -1;
+                        s_shelf_cursor = (s_shelf_cursor + nb + step) % nb;
+                        s_shelf_scroll_cp = 0;
+                    } else if (ev == BTN_EV_BOOT_LONG) {
                         s_book_idx = s_shelf_cursor;
                         book_save_last_id(s_shelf_items[s_book_idx].id);
                         s_bookshelf_open = false;
                         s_shelf_scroll_cp = 0;
                         s_book_hist_depth = 0;
-                    }
-                    else if (ev == BTN_EV_BOOT_DOUBLE) {
-                        s_book_idx = s_shelf_cursor;
-                        book_save_last_id(s_shelf_items[s_book_idx].id);
-                        s_bookshelf_open = false;
-                        s_shelf_scroll_cp = 0;
                     }
                 } else {
                     const char *bid = s_shelf_items[s_book_idx].id;

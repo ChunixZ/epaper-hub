@@ -12,7 +12,7 @@
 
 #define SAMPLE_US       5000
 #define DEBOUNCE_US    20000
-#define DOUBLE_US     190000
+#define DOUBLE_US     260000
 #define COMBO_US      500000
 #define RELEASE_MS      3000
 #define EVENT_CAP         16
@@ -78,6 +78,7 @@ static void enqueue(btn_event_t ev) {
 static void emit_long(button_t *btn) {
     enqueue(btn->long_event);
     btn->consumed = true;
+    btn->second_press = false;
 }
 
 static void debounce(button_t *btn, int64_t now) {
@@ -91,10 +92,10 @@ static void debounce(button_t *btn, int64_t now) {
         if (btn->pending_short && !btn->second_press) enqueue(btn->short_event);
         btn->pending_short = false;
     } else if (!btn->consumed) {
-        if (btn->second_press) {
-            enqueue(btn->double_event);
-        } else if (btn->edge_us - btn->down_us >= btn->long_us) {
+        if (btn->edge_us - btn->down_us >= btn->long_us) {
             emit_long(btn);
+        } else if (btn->second_press) {
+            enqueue(btn->double_event);
         } else {
             btn->release_us = btn->edge_us;
             btn->pending_short = true;
@@ -111,13 +112,7 @@ static void check_hold(button_t *btn, button_t *other, int64_t now) {
     }
 
     if (!btn->down || !btn->raw_down || btn->consumed) return;
-    if (btn->second_press) {
-        if (now - btn->down_us >= 2500000) {
-            enqueue(btn->double_event);
-            btn->second_press = false;
-            btn->consumed = true;
-        }
-    } else if ((!other->raw_down || other->consumed) && now - btn->down_us >= btn->long_us) {
+    if ((!other->raw_down || other->consumed) && now - btn->down_us >= btn->long_us) {
         emit_long(btn);
     }
 }
@@ -218,8 +213,12 @@ void bsp_buttons_discard_boot_events(void) {
     portEXIT_CRITICAL(&s_mux);
 }
 
-bool bsp_buttons_any_pressed(void) {
-    return gpio_get_level(PIN_BTN_PWR) == 0 || gpio_get_level(PIN_BTN_BOOT) == 0;
+bool bsp_buttons_has_activity(void) {
+    portENTER_CRITICAL(&s_mux);
+    bool active = s_count || s_pwr.pending_short || s_boot.pending_short ||
+                  s_pwr.raw_down || s_boot.raw_down || s_pwr.down || s_boot.down;
+    portEXIT_CRITICAL(&s_mux);
+    return active;
 }
 
 static void wait_release(bool all) {
