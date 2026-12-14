@@ -63,6 +63,7 @@
 		BB000001000000000000000D /* ePaperHubWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ePaperHubWidget.swift; sourceTree = "<group>"; };
 		BB000001000000000000000E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB000001000000000000000F /* ePaperHubWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ePaperHubWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000010000000000000011 /* Gateway.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Gateway.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -89,6 +90,7 @@
 				DD0000010000000000000002 /* ePaperHubApp */,
 				DD0000010000000000000004 /* ePaperHubWidget */,
 				DD0000010000000000000003 /* Products */,
+				BB0000010000000000000011 /* Gateway.xcconfig */,
 			);
 			sourceTree = "<group>";
 		};
@@ -263,6 +265,7 @@
 /* Begin XCBuildConfiguration section */
 		FF0000010000000000000011 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0000010000000000000011 /* Gateway.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -282,6 +285,7 @@
 		};
 		FF0000010000000000000012 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0000010000000000000011 /* Gateway.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -353,7 +357,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				EPAPER_WIDGET_GATEWAY_URL = "http://epaper-hub.local:8080";
 				INFOPLIST_FILE = ePaperHubWidget/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -379,7 +382,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				EPAPER_WIDGET_GATEWAY_URL = "http://epaper-hub.local:8080";
 				INFOPLIST_FILE = ePaperHubWidget/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

@@ -10,6 +10,14 @@ CMake 从[全局版本台账](../../firmware-versions.json)读取微雪版本并
 docker run --rm -v "$PWD/clients/waveshare-154:/repo/clients/waveshare-154" -v "$PWD/tools:/repo/tools:ro" -v "$PWD/firmware-versions.json:/repo/firmware-versions.json:ro" -w /repo/clients/waveshare-154 espressif/idf:v5.4.2 idf.py build
 ```
 
+部署专用镜像可在固件目录新建本地 `sdkconfig.local`，用 `CONFIG_EPAPER_DEFAULT_GATEWAY_URL="http://gateway.example:8080"` 指定实际网关地址。使用新构建目录合并两份配置。
+
+```sh
+idf.py -B build_deployment -DSDKCONFIG=build_deployment/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local" build
+```
+
+固件在首次配置或设备仍使用原示例地址 `http://epaper-hub.local:8080` 时选用部署默认值。设备已保存的自定义地址优先。
+
 首次安装通过 USB 写入微雪 V1 的 bootloader、分区表、OTA 初始数据和应用镜像。以下地址与仓库中的分区布局配套。
 
 ```sh

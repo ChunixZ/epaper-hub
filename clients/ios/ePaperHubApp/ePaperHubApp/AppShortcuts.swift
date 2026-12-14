@@ -52,8 +52,7 @@ struct ControlMijiaIntent: AppIntent {
     var turnOn: Bool
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let baseURL = (UserDefaults.standard.string(forKey: "gatewayURL") ?? "http://epaper-hub.local:8080")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = GatewayAddress.savedURL
         let api = GatewayAPI()
         let devs = try await api.fetchMijiaDevices(baseURL: baseURL)
         guard let match = devs.first(where: { $0.name.localizedCaseInsensitiveContains(deviceName) || deviceName.localizedCaseInsensitiveContains($0.name) }) else {
@@ -71,8 +70,7 @@ struct QueryHomeEnvIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let baseURL = (UserDefaults.standard.string(forKey: "gatewayURL") ?? "http://epaper-hub.local:8080")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = GatewayAddress.savedURL
         guard let url = URL(string: baseURL + "/api/v1/kiosk/snapshot") else {
             return .result(dialog: "网关地址无效。")
         }

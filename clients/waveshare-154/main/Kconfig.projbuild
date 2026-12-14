@@ -1,0 +1,11 @@
+menu "ePaper Hub"
+
+config EPAPER_DEFAULT_GATEWAY_URL
+    string "Default gateway base URL"
+    default "http://epaper-hub.local:8080"
+    help
+        Base URL without a trailing slash. Use a local sdkconfig defaults file
+        to set the deployment address. The firmware keeps previously saved
+        addresses other than the original sample URL.
+
+endmenu

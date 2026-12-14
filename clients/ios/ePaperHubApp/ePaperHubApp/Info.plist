@@ -30,7 +30,9 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>使用低功耗蓝牙 (BLE) 连接 ePaper Hub 墨水屏，实现后台 ZeroTier 网络中转、手机相册直推与蓝牙免热点配网。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>访问局域网或 ZeroTier 私有内网中的树莓派 ePaper Hub 网关（如 epaper-hub.local:8080）。</string>
+	<string>访问局域网或 ZeroTier 私有内网中的树莓派 ePaper Hub 网关。</string>
+	<key>EPaperGatewayURL</key>
+	<string>$(EPAPER_GATEWAY_URL)</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>从相册选择照片转换为 200×200 黑白 1-bit 抖动图并直接推送到墨水屏显示。</string>
 	<key>NSMicrophoneUsageDescription</key>

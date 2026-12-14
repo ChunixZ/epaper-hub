@@ -9,6 +9,7 @@ All notable changes to **ePaper Hub** are documented here.
 ## [v0.9.21] - 2026-12-15
 
 - Hold the lower button on the Waveshare 1.54 to return to the clock. Hold both buttons to show the lock cover and power off.
+- Configure the gateway address when building the Waveshare firmware or iOS companion. Devices with a saved custom address continue to use it.
 
 ## [v0.9.20] - 2026-12-14
 

@@ -20,6 +20,7 @@
 #include "freertos/event_groups.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,9 +140,14 @@ const char *wifi_active_ssid(void) {
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 
+static const char s_default_gateway_url[] = CONFIG_EPAPER_DEFAULT_GATEWAY_URL;
+static const char s_example_gateway_url[] = "http://epaper-hub.local:8080";
+_Static_assert(sizeof(s_default_gateway_url) <= sizeof(((app_net_cfg_t *)0)->gateway_url),
+               "Default gateway URL exceeds the saved URL capacity");
+
 void net_cfg_load(app_net_cfg_t *cfg) {
     memset(cfg, 0, sizeof(*cfg));
-    strncpy(cfg->gateway_url, "http://epaper-hub.local:8080", sizeof(cfg->gateway_url) - 1);
+    memcpy(cfg->gateway_url, s_default_gateway_url, sizeof(s_default_gateway_url));
     cfg->refresh_min = 1;
     cfg->volume_pct = 70;
     cfg->night_saver = 1;
@@ -163,7 +169,18 @@ void net_cfg_load(app_net_cfg_t *cfg) {
     if (nvs_open("epaper_cfg", NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(cfg->ssid); nvs_get_str(h, "ssid", cfg->ssid, &len);
         len = sizeof(cfg->password); nvs_get_str(h, "pass", cfg->password, &len);
-        len = sizeof(cfg->gateway_url); nvs_get_str(h, "gw", cfg->gateway_url, &len);
+        char saved_gateway[sizeof(cfg->gateway_url)];
+        len = sizeof(saved_gateway);
+        if (nvs_get_str(h, "gw", saved_gateway, &len) == ESP_OK) {
+            while (len > 1 && saved_gateway[len - 2] == '/') {
+                len--;
+                saved_gateway[len - 1] = '\0';
+            }
+            if (saved_gateway[0] && strcmp(saved_gateway, s_example_gateway_url) != 0 &&
+                strcmp(saved_gateway, "epaper-hub.local:8080") != 0) {
+                memcpy(cfg->gateway_url, saved_gateway, len);
+            }
+        }
         len = sizeof(cfg->device_token); nvs_get_str(h, "tok", cfg->device_token, &len);
         len = sizeof(cfg->font_path); nvs_get_str(h, "font", cfg->font_path, &len);
         nvs_get_u8(h, "rmin", &cfg->refresh_min);
@@ -622,7 +639,7 @@ static const char *PORTAL_HTML =
     "<div class='cbi-val'><label>Wi-Fi 名称 (SSID)</label><input id='f-ssid' name='ssid' required placeholder='选择上方热点或手动输入 2.4G SSID'></div>"
     "<div class='cbi-val'><label>Wi-Fi 密码</label><div class='pwd-wrap'><input id='f-pass' name='pass' type='password' placeholder='留空则保持原密码（修改同 SSID 时）'>"
     "<button type='button' class='pwd-btn' onclick='togPwd()'>显示</button></div></div>"
-    "<div class='cbi-val'><label>树莓派 Docker 网关地址</label><input id='f-gw' name='gw' value='http://epaper-hub.local:8080' required>"
+    "<div class='cbi-val'><label>树莓派 Docker 网关地址</label><input id='f-gw' name='gw' required>"
     "<div class='hint'>局域网内树莓派后台地址，如 http://epaper-hub.local:8080</div></div>"
     "<div class='cbi-val'><label>设备鉴权 Token</label><input id='f-tok' name='tok' placeholder='在树莓派后台「概览」页复制'></div>"
     "</div></div>"

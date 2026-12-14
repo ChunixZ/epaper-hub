@@ -18,7 +18,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("树莓派网关 (ZeroTier / 局域网)") {
-                    TextField("网关地址 (如 http://epaper-hub.local:8080)", text: $settings.gatewayURL)
+                    TextField("网关地址", text: $settings.gatewayURL, prompt: Text(GatewayAddress.defaultURL))
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

@@ -35,6 +35,34 @@ enum KeychainStore {
     }
 }
 
+enum GatewayAddress {
+    private static let sampleURL = "http://epaper-hub.local:8080"
+
+    static var defaultURL: String {
+        guard let configured = Bundle.main.object(forInfoDictionaryKey: "EPaperGatewayURL") as? String,
+              let url = URL(string: configured),
+              let scheme = url.scheme,
+              ["http", "https"].contains(scheme), url.host != nil else {
+            return sampleURL
+        }
+        return normalized(configured)
+    }
+
+    static func normalized(_ value: String) -> String {
+        var address = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        while address.hasSuffix("/") { address.removeLast() }
+        if !address.isEmpty && !address.hasPrefix("http://") && !address.hasPrefix("https://") {
+            address = "http://" + address
+        }
+        return address
+    }
+
+    static var savedURL: String {
+        let saved = normalized(UserDefaults.standard.string(forKey: "gatewayURL") ?? "")
+        return saved.isEmpty || saved == sampleURL ? defaultURL : saved
+    }
+}
+
 final class AppSettingsStore: ObservableObject {
     @Published var gatewayURL: String {
         didSet { UserDefaults.standard.set(gatewayURL, forKey: "gatewayURL") }
@@ -50,7 +78,7 @@ final class AppSettingsStore: ObservableObject {
     }
 
     init() {
-        self.gatewayURL = UserDefaults.standard.string(forKey: "gatewayURL") ?? "http://epaper-hub.local:8080"
+        self.gatewayURL = GatewayAddress.savedURL
         self.deviceToken = KeychainStore.load(key: "deviceToken")
         if UserDefaults.standard.object(forKey: "backgroundBridgeEnabled") == nil {
             self.backgroundBridgeEnabled = true
@@ -65,12 +93,7 @@ final class AppSettingsStore: ObservableObject {
     }
 
     var normalizedBaseURL: String {
-        var s = gatewayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while s.hasSuffix("/") { s.removeLast() }
-        if !s.hasPrefix("http://") && !s.hasPrefix("https://") {
-            s = "http://" + s
-        }
-        return s
+        GatewayAddress.normalized(gatewayURL)
     }
 }
 

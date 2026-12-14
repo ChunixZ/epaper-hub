@@ -14,6 +14,8 @@ __pycache__/
 # ESP-IDF / PlatformIO / Arduino build outputs
 build/
 /clients/waveshare-154/build_*/
+/clients/waveshare-154/sdkconfig
+/clients/waveshare-154/sdkconfig.local
 .pio/
 managed_components/
 sdkconfig.old
@@ -41,6 +43,7 @@ secrets.h
 *.log
 /epaper-hub.json
 /clients/xteink-x4/epaper-hub.json
+/clients/ios/ePaperHubApp/Gateway.local.xcconfig
 backups/
 gateway/data/
 gateway/frontend/node_modules/

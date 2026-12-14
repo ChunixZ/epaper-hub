@@ -4,4 +4,4 @@
 
 在 Mac 上用 Xcode 打开 `ePaperHubApp/ePaperHubApp.xcodeproj`，选择开发团队和 `ePaperHubApp` scheme，连接 iPhone 后运行。工程同时包含主 App 与 WidgetKit 小组件，主 App 的部署目标为 iOS 16。[Xcode 工程](ePaperHubApp/ePaperHubApp.xcodeproj/project.pbxproj)
 
-在 App「设置」中填写自己的网关地址。小组件默认访问 `http://epaper-hub.local:8080`，也可以在 Widget target 的 Build Settings 中覆盖 `EPAPER_WIDGET_GATEWAY_URL`。
+在 App「设置」中可以直接填写自己的网关地址。构建时也可以在 `ePaperHubApp/` 下新建本地 `Gateway.local.xcconfig`，填写 `EPAPER_GATEWAY_HOST = gateway.example:8080` 来配置主 App、快捷指令和小组件的默认地址。如果网关使用 HTTPS，同时设置 `EPAPER_GATEWAY_SCHEME = https`。主 App 已保存的自定义地址优先，原示例地址自动使用部署默认值。
