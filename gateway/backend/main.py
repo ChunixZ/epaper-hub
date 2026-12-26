@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 
 from backend.api import admin, dashboard, media, pairing, voice, x4
+from backend.backup_svc import create_backup
 from backend.media.daily_calendar import ensure_daily_calendar, generate_morning_brief
 from backend.runtime import (
     host_monitor,
@@ -40,6 +41,14 @@ async def lifespan(app: FastAPI):
         hour=8,
         minute=0,
         id="morning_brief",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        lambda: create_backup(store),
+        "cron",
+        hour=3,
+        minute=15,
+        id="daily_backup",
         max_instances=1,
     )
     scheduler.add_job(

@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python ../tools/check_docs.py
-      - run: python ../tools/firmware.py list && python ../tools/test_firmware.py
+      - run: python ../tools/firmware.py list && python ../tools/test_firmware.py && python ../tools/test_release.py
       - run: cmp internal/hub/x4.pem ../clients/xteink-x4/ota-public-key.pem
       - run: go test -race ./... && go vet ./...
       - run: npm --prefix frontend ci && npm --prefix frontend run build
@@ -30,7 +30,20 @@ jobs:
       - run: PYTHONPATH=. python tests/x4_cards.py
       - run: PYTHONPATH=. python tests/x4_study.py
       - run: PYTHONPATH=. python tests/security_and_store.py
+      - run: PYTHONPATH=. python tests/backup_test.py
       - run: PYTHONPATH=. python tests/compact.py && python tests/smoke.py
+      - name: Playwright UI E2E
+        run: |
+          TMPD=$(mktemp -d)
+          trap 'kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf "$TMPD"' EXIT
+          go build -o "$TMPD/hub" ./cmd/hub
+          HUB_LISTEN=127.0.0.1:18734 EPAPER_DATA_DIR="$TMPD" "$TMPD/hub" >/dev/null 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:18734/healthz >/dev/null 2>&1; then break; fi
+            sleep 0.25
+          done
+          HUB_TEST_URL=http://127.0.0.1:18734 node frontend/tests/ui.mjs
       - run: sh ../clients/waveshare-154/tests/host.sh
       - run: c++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined -I../clients/xteink-x4/src ../clients/xteink-x4/tests/push_frame.cpp -o /tmp/push_frame && /tmp/push_frame
       - run: docker build -t epaper-hub:test .

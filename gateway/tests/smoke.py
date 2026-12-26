@@ -194,7 +194,7 @@ class Gateway(unittest.TestCase):
             path, json={"admin_password": headers["X-Admin-Password"]}
         ).raise_for_status()
         try:
-            for name in ["devices", "x4-fonts", "ota", "ota/xteink-x4", "overview", "x4-dashboard/xteink-x4", "x4-dashboard/xteink-x4/push", "x4-controls", "x4-study", "x4-frame"]:
+            for name in ["devices", "x4-fonts", "ota", "ota/xteink-x4", "overview", "backups", "x4-dashboard/xteink-x4", "x4-dashboard/xteink-x4/push", "x4-controls", "x4-study", "x4-frame"]:
                 url = "/api/admin/" + name
                 self.assertEqual(self.http.get(url).status_code, 401)
                 self.http.get(url, headers=headers).raise_for_status()

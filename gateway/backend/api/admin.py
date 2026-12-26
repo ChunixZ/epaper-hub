@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, StrictBool
 
+from backend.backup_svc import create_backup, list_backups
 from backend.collectors.host_monitor import collect_host
 from backend.media.converters import (
     count_vocab,
@@ -301,3 +302,13 @@ async def admin_toggle_token_enforce(body: Dict[str, Any]):
     sec["enforce_device_token"] = bool(body.get("enforce", False))
     store.set_setting("security", sec)
     return {"ok": True, **sec}
+
+
+@router.get("/api/admin/backups", dependencies=[Depends(verify_admin)])
+async def admin_list_backups():
+    return {"backups": list_backups(store)}
+
+
+@router.post("/api/admin/backups/run", dependencies=[Depends(verify_admin)])
+async def admin_run_backup(keep: int = 7):
+    return await asyncio.to_thread(create_backup, store, keep)

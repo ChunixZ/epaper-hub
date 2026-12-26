@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
 const base = process.env.HUB_TEST_URL || "http://127.0.0.1:8080";
-const browser = await chromium.launch({ channel: "chrome" });
+const launchOpts = {};
+if (process.env.PW_EXECUTABLE_PATH) {
+  launchOpts.executablePath = process.env.PW_EXECUTABLE_PATH;
+} else if (process.env.PW_CHANNEL !== "none") {
+  launchOpts.channel = process.env.PW_CHANNEL || "chrome";
+}
+const browser = await chromium.launch(launchOpts);
 const errors = [];
 try {
   for (const width of [390, 1280]) {
@@ -248,6 +254,87 @@ try {
     await checkTheme("light", "light");
     await context.close();
     console.log(width + " px passed");
+  }
+
+  // Real cookie-session login/logout, zero unauthenticated burst, kiosk 401 unlock, and CSRF check.
+  if (process.env.HUB_SKIP_AUTH_E2E !== "1") {
+    const pw = "ui-e2e-pass-99";
+    const setRes = await fetch(base + "/api/admin/secrets", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ admin_password: pw }),
+    });
+    assert.equal(setRes.status, 200);
+    try {
+      const authCtx = await browser.newContext({ viewport: { width: 1280, height: 844 } });
+      const authPage = await authCtx.newPage();
+      authPage.setDefaultTimeout(5000);
+      authPage.on("pageerror", (e) => errors.push(e.message));
+
+      // 1. Visiting locked admin page must NOT fire /api/admin/overview before login
+      let overviewHits = 0;
+      authPage.on("request", (req) => {
+        if (req.url().includes("/api/admin/overview")) overviewHits += 1;
+      });
+      await authPage.goto(base, { waitUntil: "networkidle" });
+      await authPage.locator("input[name=password]").waitFor();
+      assert.equal(overviewHits, 0, "locked admin page should not burst /api/admin/overview");
+
+      // 2. Wrong password shows error and stays locked
+      await authPage.locator("input[name=password]").fill("wrong-password");
+      await authPage.getByRole("button", { name: "登录" }).click();
+      await authPage.locator('[role="alert"]').waitFor();
+      assert.equal(overviewHits, 0);
+
+      // 3. Correct password creates HttpOnly cookie session & loads overview
+      await authPage.locator("input[name=password]").fill(pw);
+      await authPage.getByRole("button", { name: "登录" }).click();
+      await authPage.locator("#page-overview").waitFor();
+      await authPage.getByRole("button", { name: "退出" }).waitFor();
+      const cookies = await authCtx.cookies(base);
+      const sess = cookies.find((c) => c.name === "epaper_session");
+      assert(sess && sess.httpOnly && sess.sameSite === "Strict", "expected HttpOnly SameSite=Strict cookie");
+
+      // 4. Reload keeps session without re-entering password
+      await authPage.reload({ waitUntil: "networkidle" });
+      await authPage.locator("#page-overview").waitFor();
+
+      // 5. Logout clears cookie and locks admin page again
+      await authPage.getByRole("button", { name: "退出" }).click();
+      await authPage.locator("input[name=password]").waitFor();
+
+      // 6. Kiosk inline unlock flow on 401 when not in public mode
+      let kioskUnlocked = false;
+      await authPage.route("**/api/v1/kiosk/snapshot", (r) => {
+        if (!kioskUnlocked) return r.fulfill({ status: 401, body: "401" });
+        return r.fulfill({ json: { ts: 1000, hosts: [], mijia: [], mijia_logged_in: false } });
+      });
+      await authPage.route("**/api/admin/login", async (r) => {
+        kioskUnlocked = true;
+        return r.continue();
+      });
+      await authPage.goto(base + "/kiosk", { waitUntil: "networkidle" });
+      await authPage.getByText("看板需要身份验证").waitFor();
+      await authPage.locator('input[name="secret"]').fill(pw);
+      await authPage.getByRole("button", { name: "解锁看板" }).click();
+      await authPage.getByText(/已同步/).waitFor();
+
+      // 7. Cross-origin POST blocked with 403
+      const csrfRes = await fetch(base + "/api/admin/logout", {
+        method: "POST",
+        headers: { Origin: "https://evil.example" },
+      });
+      assert.equal(csrfRes.status, 403);
+
+      await authCtx.close();
+      console.log("auth, cookie session, kiosk unlock and CSRF passed");
+    } finally {
+      await fetch(base + "/api/admin/secrets", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Admin-Password": pw },
+        body: JSON.stringify({ admin_password: "" }),
+      });
+    }
   }
   assert.deepEqual(errors, []);
 } finally {

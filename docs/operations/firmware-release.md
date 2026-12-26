@@ -63,3 +63,23 @@ python3 clients/xteink-x4/package_release.py clients/xteink-x4/build/epaper-hub-
 ## 微雪 1.54
 
 在微雪区域上传 ESP32-S3 的 epaper_hub_v1.bin，页面从应用镜像读取版本，可选填更新说明。旧镜像若未嵌入规范版本号，需要重新构建后才能在新网关发布。单槽上限 0x1F0000 字节。沿用 data/ota/firmware.bin 与 meta.json，清除微雪发布不会删除 X4 发布。详见[微雪指南](../../clients/waveshare-154/README.md)。
+
+## 一键发布与回读校验脚本
+
+仓库提供标准库实现的 [release.py](../../tools/release.py)，将版本号核对、固件构建/签名、上传网关和设备接口逐字节回读校验合并为单条命令（均支持 `--dry-run` 预演）：
+
+```sh
+# 对比本地台账与线上网关状态
+python3 tools/release.py status --gateway http://192.168.2.4:8080
+
+# 微雪 1.54：在树莓派 ESP-IDF 容器编译并发布到网关（加 --reserve 可先分配新版本）
+python3 tools/release.py waveshare --build-host pi --publish --gateway http://192.168.2.4:8080 --notes "更新说明"
+
+# Xteink X4：本机编译、用 ~/.ssh/backup/ota-signing-key.pem 签名并发布到 beta+latest
+python3 tools/release.py x4 --publish --gateway http://192.168.2.4:8080
+
+# 网关：镜像打回退标签 + 在线备份 SQLite + rsync 同步 + 重建并验收哈希资源
+python3 tools/release.py gateway --host pi --gateway http://192.168.2.4:8080
+```
+
+网关同时内置每日 `03:15`（北京时间）的自动在线备份任务（[backup_svc.py](../../gateway/backend/backup_svc.py)），在 `data/backups/` 中生成 `0600` 权限的 `epaper-backup-*.tar.gz`（含 SQLite 一致性快照、OTA 版本台账与签名清单，自动滚动保留最近 7 份），也可通过 `POST /api/admin/backups/run` 随时手动触发。
