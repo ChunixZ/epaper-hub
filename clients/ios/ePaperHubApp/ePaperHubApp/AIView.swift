@@ -258,6 +258,9 @@ struct AIView: View {
                 .background(Color(.systemBackground))
             }
             .navigationTitle("AI 助手")
+            .onDisappear {
+                if speech.isRecording { speech.stopRecording() }
+            }
             .onChange(of: bridge.remoteStatus) { value in
                 if !toastTip.isEmpty && (toastTip.contains("等待设备确认") || toastTip.contains("设备已收到")) {
                     toastTip = (sentExcerpt ? "仅发送开头 · " : "") + value
@@ -535,6 +538,9 @@ private final class AITTSPlayer: ObservableObject {
     private let synth = AVSpeechSynthesizer()
     func speak(_ text: String) {
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+        try? session.setActive(true)
         let utt = AVSpeechUtterance(string: text)
         utt.voice = AVSpeechSynthesisVoice(language: "zh-CN")
         utt.rate = 0.52
@@ -563,7 +569,16 @@ private final class AISpeechRecognizer: ObservableObject {
                     self.errorMessage = "请在系统设置中允许语音识别权限"
                     return
                 }
-                self.beginSession(onUpdate: onUpdate)
+                AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        guard granted else {
+                            self.errorMessage = "请在系统设置中允许麦克风权限"
+                            return
+                        }
+                        self.beginSession(onUpdate: onUpdate)
+                    }
+                }
             }
         }
     }
@@ -585,6 +600,11 @@ private final class AISpeechRecognizer: ObservableObject {
 
             let input = audioEngine.inputNode
             let fmt = input.outputFormat(forBus: 0)
+            guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+                errorMessage = "当前音频输入不可用，请重试"
+                stopRecording()
+                return
+            }
             input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buffer, _ in
                 req.append(buffer)
@@ -621,5 +641,6 @@ private final class AISpeechRecognizer: ObservableObject {
         task?.cancel()
         task = nil
         isRecording = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

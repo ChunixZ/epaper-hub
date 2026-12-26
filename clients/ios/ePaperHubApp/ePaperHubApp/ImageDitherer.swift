@@ -3,6 +3,8 @@ import CoreImage.CIFilterBuiltins
 import UIKit
 
 enum ImageDitherer {
+    private static let ciContext = CIContext()
+
     static func convert(_ image: UIImage, contrast: Double = 1.18, algorithm: DitherAlgorithm = .atkinson, invert: Bool = false) -> (epdBytes: Data, preview: UIImage)? {
         guard let cg = normalizeOrientation(image).cgImage,
               let raster = PhotoRaster.render(cg, crop: PhotoCrop(source: CGSize(width: cg.width, height: cg.height)),
@@ -17,12 +19,11 @@ enum ImageDitherer {
         filter.setValue(Data(payload.utf8), forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
         guard let output = filter.outputImage else { return nil }
-        let ciCtx = CIContext()
         let qrSize: CGFloat = 152
         let sx = qrSize / output.extent.width
         let sy = qrSize / output.extent.height
         let scaled = output.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-        guard let qrCG = ciCtx.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let qrCG = ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1.0
@@ -48,7 +49,9 @@ enum ImageDitherer {
 
     private static func normalizeOrientation(_ img: UIImage) -> UIImage {
         if img.imageOrientation == .up { return img }
-        let renderer = UIGraphicsImageRenderer(size: img.size)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = img.scale
+        let renderer = UIGraphicsImageRenderer(size: img.size, format: fmt)
         return renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: img.size)) }
     }
 }

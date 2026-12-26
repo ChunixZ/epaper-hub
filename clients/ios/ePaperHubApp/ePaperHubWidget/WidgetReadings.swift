@@ -147,7 +147,11 @@ struct WidgetReadings: Codable {
         hasCachedTelemetry = false
         let reader = readers.devices.first { $0.id == id }
         readerName = reader?.name ?? "所选 X4 不可用"
-        readerVersion = reader?.fw_ver ?? reader?.fw_release.map { "r\($0)" }
+        if let fw = reader?.fw_ver, !fw.isEmpty {
+            readerVersion = fw
+        } else {
+            readerVersion = reader?.fw_release.map { "r\($0)" }
+        }
         readerLastSeen = reader?.last_seen
         if let reader, let level = reader.bat_pct, (0...100).contains(level) {
             battery = Sample(value: Double(level), ts: reader.last_seen)
@@ -158,22 +162,45 @@ struct WidgetReadings: Codable {
     var humidityText: String { humidity.map { String(format: "%.0f%%", $0.value) } ?? "—" }
     var batteryText: String { battery.map { String(format: "%.0f%%", $0.value) } ?? "—" }
 
+    private static let todayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+
     static func time(_ ts: TimeInterval?) -> String {
         guard let ts, ts > 0 else { return "时间未知" }
         let date = Date(timeIntervalSince1970: ts)
-        let format = Calendar.current.isDateInToday(date) ? "HH:mm" : "M/d HH:mm"
-        let formatter = DateFormatter()
-        formatter.dateFormat = format
+        let formatter = Calendar.current.isDateInToday(date) ? todayFormatter : dateFormatter
         return formatter.string(from: date)
     }
 
-    func sampleLabel(live: Bool) -> String {
+    func hasStaleTelemetry(now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        guard readerName == nil else { return false }
+        let values = [temperature, humidity, battery].compactMap { $0 }
+        guard !values.isEmpty else { return false }
+        for item in values {
+            guard let ts = item.ts, ts > 0 else { return true }
+            let age = now - ts
+            if age > 7200 || age < -300 { return true }
+        }
+        return false
+    }
+
+    func sampleLabel(live: Bool, now: TimeInterval? = nil) -> String {
         if readerName != nil {
             return (live ? "最近请求 · " : "离线 · ") + Self.time(readerLastSeen)
         }
         let values = [temperature, humidity, battery].compactMap { $0 }
         let times = values.compactMap(\.ts)
-        let prefix = live ? (hasCachedTelemetry ? "含缓存" : "采样") : "离线"
+        let stale = now.map { hasStaleTelemetry(now: $0) } ?? false
+        let prefix = !live ? "离线" : (hasCachedTelemetry ? "含缓存" : (stale ? "较旧" : "采样"))
         if values.isEmpty { return live ? "暂无采样" : "离线 · 暂无采样" }
         let oldest = times.count == values.count ? times.min() : nil
         let mixed = Set(times).count > 1 && oldest != nil

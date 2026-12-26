@@ -79,10 +79,14 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         var path: String = "/"
         var contentType: String = ""
         var body = Data()
+        var createdAt = Date()
+        var oversized = false
     }
     private var pendingReqs: [UInt16: PendingRequest] = [:]
     private var nextCmdId: UInt16 = 100
-    private var writeContinuation: CheckedContinuation<Void, Never>?
+    private var reliableWriteQueue: [(pkt: Data, cont: CheckedContinuation<Bool, Never>)] = []
+    private var reliableWriteInFlight: CheckedContinuation<Bool, Never>?
+    private var restoredPendingDiscovery: CBPeripheral?
 
     init(settings: AppSettingsStore, api: GatewayAPI) {
         self.gatewayAPI = api
@@ -121,7 +125,7 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         if let p = peripheral {
             central.cancelPeripheralConnection(p)
         }
-        cleanupConnection(reason: "主动断开")
+        cleanupConnection(reason: "主动断开", autoReconnect: false)
     }
 
     func requestDeviceStatus() {
@@ -368,13 +372,41 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         p.writeValue(pkt, for: rx, type: .withoutResponse)
     }
 
-    private func sendFrameReliable(type: FrameType, reqId: UInt16, seq: UInt16, payload: Data) async {
-        guard isConnected, let p = peripheral, let rx = rxChar else { return }
+    private func sendFrameReliable(type: FrameType, reqId: UInt16, seq: UInt16, payload: Data) async -> Bool {
+        guard isConnected, peripheral != nil, rxChar != nil else { return false }
         let pkt = buildFrame(type: type, reqId: reqId, seq: seq, payload: payload)
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            self.writeContinuation = cont
-            p.writeValue(pkt, for: rx, type: .withResponse)
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            reliableWriteQueue.append((pkt: pkt, cont: cont))
+            drainReliableWriteQueue()
         }
+    }
+
+    private func drainReliableWriteQueue() {
+        guard reliableWriteInFlight == nil, !reliableWriteQueue.isEmpty else { return }
+        guard isConnected, let p = peripheral, let rx = rxChar else {
+            cancelReliableWrites()
+            return
+        }
+        let next = reliableWriteQueue.removeFirst()
+        reliableWriteInFlight = next.cont
+        p.writeValue(next.pkt, for: rx, type: .withResponse)
+    }
+
+    private func cancelReliableWrites() {
+        if let active = reliableWriteInFlight {
+            reliableWriteInFlight = nil
+            active.resume(returning: false)
+        }
+        if !reliableWriteQueue.isEmpty {
+            let queued = reliableWriteQueue
+            reliableWriteQueue.removeAll()
+            for item in queued { item.cont.resume(returning: false) }
+        }
+    }
+
+    private func prunePendingRequests() {
+        let cutoff = Date().addingTimeInterval(-BLEProxyPolicy.requestTTLSeconds)
+        pendingReqs = pendingReqs.filter { $0.value.createdAt >= cutoff }
     }
 
     private func handleIncomingFrame(_ data: Data) {
@@ -387,6 +419,11 @@ final class BLEBridgeManager: NSObject, ObservableObject {
 
         switch ftype {
         case .reqHead:
+            prunePendingRequests()
+            if pendingReqs.count >= BLEProxyPolicy.maxPendingRequests, pendingReqs[reqId] == nil {
+                sendFrame(type: .rspErr, reqId: reqId, seq: 0, payload: Data("too many concurrent requests".utf8))
+                return
+            }
             var req = PendingRequest()
             if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
                 req.method = (obj["m"] as? String) ?? "GET"
@@ -396,10 +433,21 @@ final class BLEBridgeManager: NSObject, ObservableObject {
             pendingReqs[reqId] = req
 
         case .reqBody:
-            pendingReqs[reqId]?.body.append(payload)
+            guard var req = pendingReqs[reqId] else { return }
+            if req.body.count + payload.count > BLEProxyPolicy.maxRequestBodyBytes {
+                req.oversized = true
+                req.body.removeAll(keepingCapacity: false)
+            } else if !req.oversized {
+                req.body.append(payload)
+            }
+            pendingReqs[reqId] = req
 
         case .reqEnd:
             guard let req = pendingReqs.removeValue(forKey: reqId) else { return }
+            if req.oversized {
+                sendFrame(type: .rspErr, reqId: reqId, seq: 0, payload: Data("request body too large".utf8))
+                return
+            }
             Task { await executeForwardedHTTP(reqId: reqId, req: req) }
 
         case .statusRsp:
@@ -468,20 +516,30 @@ final class BLEBridgeManager: NSObject, ObservableObject {
 
     private func executeForwardedHTTP(reqId: UInt16, req: PendingRequest) async {
         let t0 = Date()
+        guard let safePath = BLEProxyPolicy.validatedPath(method: req.method, path: req.path) else {
+            let reason = "blocked proxy path"
+            sendFrame(type: .rspErr, reqId: reqId, seq: 0, payload: Data(reason.utf8))
+            appendLog(method: req.method, path: req.path, status: 403, ms: 0, bytes: 0, note: "拒绝非 /api/v1/ 转发")
+            return
+        }
         do {
             let (status, body) = try await gatewayAPI.forwardRaw(
                 baseURL: settings.normalizedBaseURL,
                 token: settings.deviceToken,
-                method: req.method,
-                path: req.path,
+                method: req.method.isEmpty ? "GET" : req.method.uppercased(),
+                path: safePath,
                 contentType: req.contentType,
                 body: req.body.isEmpty ? nil : req.body
             )
-            let useReliable = body.count > 16384 || req.path.contains("/ota/")
+            let useReliable = body.count > 16384 || safePath.contains("/ota/")
             let headJSON = #"{"s":\#(status),"len":\#(body.count)}"#
             if useReliable {
-                await sendFrameReliable(type: .rspHead, reqId: reqId, seq: 0, payload: Data(headJSON.utf8))
+                guard await sendFrameReliable(type: .rspHead, reqId: reqId, seq: 0, payload: Data(headJSON.utf8)) else {
+                    sendFrame(type: .rspErr, reqId: reqId, seq: 0, payload: Data("ble write failed".utf8))
+                    return
+                }
             } else {
+                guard let p = peripheral, await waitForWrite(p) else { return }
                 sendFrame(type: .rspHead, reqId: reqId, seq: 0, payload: Data(headJSON.utf8))
             }
 
@@ -489,11 +547,15 @@ final class BLEBridgeManager: NSObject, ObservableObject {
             var offset = 0
             var seq: UInt16 = 0
             while offset < body.count {
-                guard isConnected else { return }
+                guard isConnected, let p = peripheral else { return }
                 let end = min(offset + chunkCap, body.count)
                 if useReliable {
-                    await sendFrameReliable(type: .rspBody, reqId: reqId, seq: seq, payload: body[offset..<end])
+                    guard await sendFrameReliable(type: .rspBody, reqId: reqId, seq: seq, payload: body[offset..<end]) else {
+                        sendFrame(type: .rspErr, reqId: reqId, seq: 0, payload: Data("ble write failed".utf8))
+                        return
+                    }
                 } else {
+                    guard await waitForWrite(p) else { return }
                     sendFrame(type: .rspBody, reqId: reqId, seq: seq, payload: body[offset..<end])
                     if seq % 5 == 0 {
                         try? await Task.sleep(nanoseconds: 15_000_000)
@@ -503,17 +565,19 @@ final class BLEBridgeManager: NSObject, ObservableObject {
                 seq &+= 1
             }
             if useReliable {
-                await sendFrameReliable(type: .rspEnd, reqId: reqId, seq: seq, payload: Data())
+                _ = await sendFrameReliable(type: .rspEnd, reqId: reqId, seq: seq, payload: Data())
             } else {
-                sendFrame(type: .rspEnd, reqId: reqId, seq: seq, payload: Data())
+                if let p = peripheral, await waitForWrite(p) {
+                    sendFrame(type: .rspEnd, reqId: reqId, seq: seq, payload: Data())
+                }
             }
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
-            appendLog(method: req.method, path: req.path, status: status, ms: ms, bytes: body.count, note: useReliable ? "ZeroTier 可靠传输" : "ZeroTier 转发")
+            appendLog(method: req.method, path: safePath, status: status, ms: ms, bytes: body.count, note: useReliable ? "ZeroTier 可靠传输" : "ZeroTier 转发")
         } catch {
             let errMsg = error.localizedDescription
             sendFrame(type: .rspErr, reqId: reqId, seq: 0, payload: Data(errMsg.prefix(120).utf8))
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
-            appendLog(method: req.method, path: req.path, status: 599, ms: ms, bytes: 0, note: errMsg)
+            appendLog(method: req.method, path: safePath, status: 599, ms: ms, bytes: 0, note: errMsg)
         }
     }
 
@@ -561,7 +625,8 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         }
     }
 
-    private func cleanupConnection(reason: String) {
+    private func cleanupConnection(reason: String, autoReconnect: Bool = true) {
+        restoredPendingDiscovery = nil
         if let id = peripheral?.identifier {
             firmwareUpdate?.disconnected(id)
             lastDisconnectedID = id
@@ -584,11 +649,8 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         peripheralName = "未连接"
         rssi = 0
         pendingReqs.removeAll()
-        if let cont = writeContinuation {
-            writeContinuation = nil
-            cont.resume()
-        }
-        if settings.backgroundBridgeEnabled && central.state == .poweredOn {
+        cancelReliableWrites()
+        if autoReconnect && settings.backgroundBridgeEnabled && central.state == .poweredOn {
             startScanning()
         }
     }
@@ -600,12 +662,25 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
             switch central.state {
             case .poweredOn:
                 bluetoothStateText = "蓝牙已就绪"
-                if settings.backgroundBridgeEnabled { startScanning() }
+                if let restored = restoredPendingDiscovery, restored === self.peripheral {
+                    restoredPendingDiscovery = nil
+                    if restored.state == .connected {
+                        restored.discoverServices([Self.serviceUUID])
+                    } else if restored.state != .connecting {
+                        cleanupConnection(reason: "后台恢复连接已断开")
+                    }
+                } else if settings.backgroundBridgeEnabled {
+                    startScanning()
+                }
             case .poweredOff:
                 bluetoothStateText = "蓝牙未开启"
-                cleanupConnection(reason: "系统蓝牙关闭")
+                cleanupConnection(reason: "系统蓝牙关闭", autoReconnect: false)
+            case .resetting:
+                bluetoothStateText = "蓝牙正在重置..."
+                cleanupConnection(reason: "系统蓝牙重置", autoReconnect: false)
             case .unauthorized:
                 bluetoothStateText = "缺少蓝牙权限"
+                cleanupConnection(reason: "缺少蓝牙权限", autoReconnect: false)
             case .unsupported:
                 bluetoothStateText = "设备不支持 BLE"
             default:
@@ -617,12 +692,16 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
         if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
            let first = peripherals.first {
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard self.peripheral == nil, first.state == .connected || first.state == .connecting else { return }
                 if self.isScanning { self.stopScanning() }
                 self.beginSetup(first)
-                if first.state == .connected {
-                    first.discoverServices([Self.serviceUUID])
+                if central.state == .poweredOn {
+                    if first.state == .connected {
+                        first.discoverServices([Self.serviceUUID])
+                    }
+                } else {
+                    self.restoredPendingDiscovery = first
                 }
             }
         }
@@ -713,10 +792,11 @@ extension BLEBridgeManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
             guard peripheral === self.peripheral, characteristic === self.rxChar else { return }
-            if let cont = self.writeContinuation {
-                self.writeContinuation = nil
-                cont.resume()
+            if let cont = self.reliableWriteInFlight {
+                self.reliableWriteInFlight = nil
+                cont.resume(returning: error == nil)
             }
+            self.drainReliableWriteQueue()
         }
     }
 

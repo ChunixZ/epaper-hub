@@ -1,9 +1,32 @@
 import AppIntents
+import Foundation
+import Security
 import SwiftUI
 import WidgetKit
 
 private let widgetGatewayURL = Bundle.main.object(forInfoDictionaryKey: "EPaperGatewayURL") as? String
     ?? "http://epaper-hub.local:8080"
+
+private enum WidgetCredentials {
+    private static let service = "com.epaperhub.companion"
+
+    static func load(_ key: String) -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data,
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return ""
+    }
+}
 
 private extension WidgetGateway {
     init?(_ override: String?) { self.init(override, fallback: widgetGatewayURL) }
@@ -11,6 +34,12 @@ private extension WidgetGateway {
     func data(_ path: String, body: Data? = nil) async throws -> Data {
         guard let url = URL(string: address + path) else { throw URLError(.badURL) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        let deviceToken = WidgetCredentials.load("deviceToken")
+        if !deviceToken.isEmpty { request.setValue(deviceToken, forHTTPHeaderField: "X-Device-Token") }
+        if path.hasPrefix("/api/admin/") {
+            let adminPassword = WidgetCredentials.load("adminPassword")
+            if !adminPassword.isEmpty { request.setValue(adminPassword, forHTTPHeaderField: "X-Admin-Password") }
+        }
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -203,6 +232,10 @@ struct EPaperTimelineProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: TimelineProviderContext, completion: @escaping (EPaperWidgetEntry) -> Void) {
+        if context.isPreview {
+            completion(placeholder(in: context))
+            return
+        }
         Task { completion(await entry(WidgetSource())) }
     }
 
@@ -233,8 +266,9 @@ struct EPaperTimelineProvider: TimelineProvider {
             try? JSONDecoder().decode(WidgetReadings.self, from: $0)
         } ?? WidgetReadings()
         do {
-            let snapshot = try await gateway.snapshot()
-            let devices = reader == nil ? nil : try await gateway.readers()
+            async let snapshotTask = gateway.snapshot()
+            async let devicesTask: WidgetReaders? = reader == nil ? nil : try await gateway.readers()
+            let (snapshot, devices) = try await (snapshotTask, devicesTask)
             readings.update(snapshot, hostID: host)
             if let reader, let devices { readings.updateReader(devices, id: reader) }
             defaults.set(try JSONEncoder().encode(readings), forKey: key)
@@ -244,7 +278,8 @@ struct EPaperTimelineProvider: TimelineProvider {
             return unavailable("网关需要鉴权")
         } catch {
             if reader != nil && readings.readerName == nil { readings.readerName = "X4" }
-            return EPaperWidgetEntry(date: Date(), readings: readings, isLive: false, gateway: gateway.address)
+            return EPaperWidgetEntry(date: Date(), readings: readings, isLive: false,
+                                     gateway: gateway.address, lampID: lamp, lampName: source.lampName ?? "台灯")
         }
     }
 }
@@ -252,7 +287,8 @@ struct EPaperTimelineProvider: TimelineProvider {
 @available(iOS 17.0, *)
 extension EPaperTimelineProvider: AppIntentTimelineProvider {
     func snapshot(for configuration: WidgetSettings, in context: TimelineProviderContext) async -> EPaperWidgetEntry {
-        await entry(configuration.source)
+        if context.isPreview { return placeholder(in: context) }
+        return await entry(configuration.source)
     }
 
     func timeline(for configuration: WidgetSettings, in context: TimelineProviderContext) async -> Timeline<EPaperWidgetEntry> {
@@ -267,9 +303,10 @@ struct EPaperWidgetView: View {
     private var cachedWeather: Bool { !entry.isLive || data.hasCachedWeather }
 
     private var sampleLabel: some View {
-        Text(data.sampleLabel(live: entry.isLive))
+        let fresh = entry.isLive && !data.hasCachedTelemetry && !data.hasStaleTelemetry(now: entry.date.timeIntervalSince1970)
+        return Text(data.sampleLabel(live: entry.isLive, now: entry.date.timeIntervalSince1970))
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(entry.isLive && !data.hasCachedTelemetry ? Color.secondary : .orange)
+            .foregroundStyle(fresh ? Color.secondary : .orange)
             .lineLimit(1).minimumScaleFactor(0.7)
     }
 
@@ -389,10 +426,23 @@ struct EPaperHubWidget: Widget {
             .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
         } else {
             return StaticConfiguration(kind: kind, provider: EPaperTimelineProvider()) { entry in
-                EPaperWidgetView(entry: entry).padding(10).background(Color(UIColor.systemBackground))
+                LegacyWidgetSurface(entry: entry)
             }
             .configurationDisplayName("ePaper Hub 温湿度与电量")
             .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+        }
+    }
+}
+
+private struct LegacyWidgetSurface: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: EPaperWidgetEntry
+
+    var body: some View {
+        if family == .accessoryRectangular {
+            EPaperWidgetView(entry: entry)
+        } else {
+            EPaperWidgetView(entry: entry).padding(10).background(Color(UIColor.systemBackground))
         }
     }
 }

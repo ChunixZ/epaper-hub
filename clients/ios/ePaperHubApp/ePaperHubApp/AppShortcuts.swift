@@ -71,21 +71,19 @@ struct QueryHomeEnvIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let baseURL = GatewayAddress.savedURL
-        guard let url = URL(string: baseURL + "/api/v1/kiosk/snapshot") else {
-            return .result(dialog: "网关地址无效。")
+        let token = KeychainStore.load(key: "deviceToken")
+        let api = GatewayAPI()
+        do {
+            let snap = try await api.fetchHostSnapshot(baseURL: baseURL, token: token)
+            let t = snap.telemetry?.temp_c.map { String(format: "%.1f", $0) } ?? "--"
+            let h = snap.telemetry?.hum_pct.map { String(format: "%.0f", $0) } ?? "--"
+            let bat = snap.telemetry?.bat_pct.map { "\($0)%" } ?? "--"
+            let wtxt = snap.weather?.weather_text ?? ""
+            let wtemp = snap.weather?.temp_c.map { String(format: "%.0f度", $0) } ?? ""
+            return .result(dialog: "家里室内温度 \(t) 度，湿度 \(h)%，墨水屏电量 \(bat)，室外\(wtxt)\(wtemp)。")
+        } catch {
+            return .result(dialog: "读取失败：\(GatewayError.describe(error))。")
         }
-        let (data, _) = try await URLSession.shared.data(from: url)
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return .result(dialog: "无法解析网关数据。")
-        }
-        let tel = obj["telemetry"] as? [String: Any]
-        let weather = obj["weather"] as? [String: Any]
-        let t = (tel?["temp_c"] as? Double).map { String(format: "%.1f", $0) } ?? "--"
-        let h = (tel?["hum_pct"] as? Double).map { String(format: "%.0f", $0) } ?? "--"
-        let bat = (tel?["bat_pct"] as? Int).map { "\($0)%" } ?? "--"
-        let wtxt = (weather?["weather_text"] as? String) ?? ""
-        let wtemp = (weather?["temp_c"] as? Double).map { String(format: "%.0f度", $0) } ?? ""
-        return .result(dialog: "家里室内温度 \(t) 度，湿度 \(h)%，墨水屏电量 \(bat)，室外\(wtxt)\(wtemp)。")
     }
 }
 

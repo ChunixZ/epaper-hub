@@ -44,14 +44,47 @@ func testWidget() throws {
     readings.update(snapshot, hostID: "3")
     precondition(readings.host == "所选主机不可用")
     let readers = try decoder.decode(WidgetReaders.self, from: Data("""
-        {"devices":[{"id":"x4","name":"A","last_seen":900,"bat_pct":78},
-                    {"id":"desk","name":"B","last_seen":901,"bat_pct":0,"fw_release":7}]}
+        {"devices":[{"id":"x4","name":"A","last_seen":900,"bat_pct":78,"fw_ver":""},
+                    {"id":"desk","name":"B","last_seen":901,"bat_pct":0,"fw_ver":"","fw_release":7}]}
         """.utf8))
     readings.updateReader(readers, id: "desk")
     precondition(readings.readerName == "B" && readings.readerVersion == "r7" && readings.batteryText == "0%")
     precondition(readings.temperature == nil && readings.readerLastSeen == 901)
     readings.updateReader(readers, id: "missing")
     precondition(readings.battery == nil && readings.readerName == "所选 X4 不可用")
+
+    // Verify BLEProxyPolicy strictly allows only normalized /api/v1/* GET/POST paths.
+    precondition(BLEProxyPolicy.validatedPath(method: "GET", path: "/api/v1/health") == "/api/v1/health")
+    precondition(BLEProxyPolicy.validatedPath(method: "POST", path: "/api/v1/telemetry?device_id=esp") == "/api/v1/telemetry?device_id=esp")
+    for (m, p) in [
+        ("GET", "/api/admin/overview"),
+        ("POST", "/api/admin/mijia/control"),
+        ("DELETE", "/api/v1/health"),
+        ("GET", "/api/v1/../admin/overview"),
+        ("GET", "/api/v1/%2e%2e/admin/overview"),
+        ("GET", "//evil.example/api/v1/health"),
+        ("GET", "http://evil.example/api/v1/health"),
+        ("GET", "/api/v1/"),
+    ] {
+        precondition(BLEProxyPolicy.validatedPath(method: m, path: p) == nil)
+    }
+
+    // Verify WiFiQRFormatter escapes special characters per Wi-Fi QR spec.
+    precondition(WiFiQRFormatter.payload(ssid: "My;Home:WiFi", password: "a\\b,c\"d;e") == #"WIFI:T:WPA;S:My\;Home\:WiFi;P:a\\b\,c\"d\;e;;"#)
+    precondition(WiFiQRFormatter.payload(ssid: "Guest", password: "") == "WIFI:T:nopass;S:Guest;;")
+
+    // Verify dictionary lookup URL encodes '+', '&', and '=' cleanly.
+    let dictURL = GatewayAPI.dictionaryLookupURL(baseURL: "http://example.test:8080", query: "C++ & A=B")!
+    let queryItems = URLComponents(url: dictURL, resolvingAgainstBaseURL: false)?.queryItems
+    precondition(queryItems?.first(where: { $0.name == "q" })?.value == "C++ & A=B")
+
+    // Verify widget staleness detection (>2h old or >5m in the future).
+    var staleCheck = WidgetReadings()
+    staleCheck.update(try decoder.decode(WidgetSnapshot.self, from: Data(#"{"ts":10000,"telemetry":{"ts":1000,"temp_c":22}}"#.utf8)))
+    precondition(staleCheck.hasStaleTelemetry(now: 10000))
+    precondition(staleCheck.sampleLabel(live: true, now: 10000).hasPrefix("较旧"))
+    precondition(!staleCheck.hasStaleTelemetry(now: 2000))
+    precondition(staleCheck.hasStaleTelemetry(now: 500)) // future reading (>300s ahead)
 
     let other = LampList.Device(did: "other", name: "desk", online: true, controllable: true, on: true)
     let lamp = LampList.Device(did: "desk", name: "台灯", online: true, controllable: true, on: false)

@@ -81,16 +81,33 @@ enum KeychainStore {
     private static let service = "com.epaperhub.companion"
 
     static func save(_ value: String, key: String) {
-        let data = Data(value.utf8)
-        let query: [String: Any] = [
+        let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
-        var add = query
-        add[kSecValueData as String] = data
-        SecItemAdd(add as CFDictionary, nil)
+        if value.isEmpty {
+            SecItemDelete(baseQuery as CFDictionary)
+            return
+        }
+        let data = Data(value.utf8)
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(baseQuery as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = baseQuery
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(add as CFDictionary, nil)
+        } else if status != errSecSuccess {
+            SecItemDelete(baseQuery as CFDictionary)
+            var add = baseQuery
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(add as CFDictionary, nil)
+        }
     }
 
     static func load(key: String) -> String {
@@ -108,6 +125,49 @@ enum KeychainStore {
             return str
         }
         return ""
+    }
+}
+
+enum BLEProxyPolicy {
+    static let maxPendingRequests = 4
+    static let maxRequestBodyBytes = 512 * 1024
+    static let requestTTLSeconds: TimeInterval = 30
+
+    /// Restricts BLE-forwarded HTTP requests to normalized `/api/v1/*` GET/POST paths
+    /// so an unverified nearby peripheral cannot pivot to `/api/admin/*` or arbitrary hosts.
+    static func validatedPath(method: String, path: String) -> String? {
+        let verb = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard verb.isEmpty || verb == "GET" || verb == "POST" else { return nil }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("//"),
+              !trimmed.contains("\\"), !trimmed.contains("\r"), !trimmed.contains("\n") else { return nil }
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme == nil, comps.host == nil, comps.user == nil else { return nil }
+        let rawPath = comps.percentEncodedPath
+        if rawPath.localizedCaseInsensitiveContains("%2e") || rawPath.localizedCaseInsensitiveContains("%2f") ||
+           rawPath.localizedCaseInsensitiveContains("%5c") { return nil }
+        let segments = comps.path.split(separator: "/", omittingEmptySubsequences: false)
+        if segments.contains("..") || segments.contains(".") { return nil }
+        guard comps.path.hasPrefix("/api/v1/"), comps.path.count > "/api/v1/".count else { return nil }
+        return comps.string
+    }
+}
+
+enum WiFiQRFormatter {
+    static func escape(_ value: String) -> String {
+        var out = ""
+        out.reserveCapacity(value.count)
+        for ch in value {
+            if "\\;,:\"".contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+
+    static func payload(ssid: String, password: String) -> String {
+        let s = escape(ssid.trimmingCharacters(in: .whitespaces))
+        if password.isEmpty { return "WIFI:T:nopass;S:\(s);;" }
+        return "WIFI:T:WPA;S:\(s);P:\(escape(password));;"
     }
 }
 
@@ -146,6 +206,9 @@ final class AppSettingsStore: ObservableObject {
     @Published var deviceToken: String {
         didSet { KeychainStore.save(deviceToken, key: "deviceToken") }
     }
+    @Published var adminPassword: String {
+        didSet { KeychainStore.save(adminPassword, key: "adminPassword") }
+    }
     @Published var backgroundBridgeEnabled: Bool {
         didSet { UserDefaults.standard.set(backgroundBridgeEnabled, forKey: "backgroundBridgeEnabled") }
     }
@@ -156,6 +219,7 @@ final class AppSettingsStore: ObservableObject {
     init() {
         self.gatewayURL = GatewayAddress.savedURL
         self.deviceToken = KeychainStore.load(key: "deviceToken")
+        self.adminPassword = KeychainStore.load(key: "adminPassword")
         if UserDefaults.standard.object(forKey: "backgroundBridgeEnabled") == nil {
             self.backgroundBridgeEnabled = true
         } else {

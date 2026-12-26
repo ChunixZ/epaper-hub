@@ -60,12 +60,40 @@ enum AIAction: Equatable {
 
 final class GatewayAPI {
     private let session: URLSession
+    private let ownsSession: Bool
 
     init(session: URLSession? = nil) {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 90
-        self.session = session ?? URLSession(configuration: cfg)
+        if let session {
+            self.session = session
+            self.ownsSession = false
+        } else {
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 20
+            cfg.timeoutIntervalForResource = 90
+            self.session = URLSession(configuration: cfg)
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession { session.finishTasksAndInvalidate() }
+    }
+
+    private func adminRequest(_ url: URL, method: String = "GET") -> URLRequest {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.httpMethod = method
+        let pw = KeychainStore.load(key: "adminPassword")
+        if !pw.isEmpty { req.setValue(pw, forHTTPHeaderField: "X-Admin-Password") }
+        return req
+    }
+
+    static func dictionaryLookupURL(baseURL: String, query: String, limit: Int = 20) -> URL? {
+        guard var comps = URLComponents(string: baseURL + "/api/admin/dict/lookup") else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        return comps.url
     }
 
     func fetchReaders(baseURL: String, token: String) async throws -> ReaderList {
@@ -113,7 +141,7 @@ final class GatewayAPI {
 
     func fetchMijiaDevices(baseURL: String) async throws -> [MijiaDeviceItem] {
         guard let url = URL(string: baseURL + "/api/admin/mijia") else { throw GatewayError.badURL }
-        let (data, resp) = try await session.data(from: url)
+        let (data, resp) = try await session.data(for: adminRequest(url))
         try validate(resp, data)
         let parsed = try JSONDecoder().decode(MijiaResponse.self, from: data)
         return parsed.devices ?? []
@@ -125,8 +153,7 @@ final class GatewayAPI {
         if let p = power { payload["power"] = p }
         if let b = brightness { payload["brightness"] = b }
         if let c = colorTemp { payload["color_temp"] = c }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = adminRequest(url, method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, resp) = try await session.data(for: req)
@@ -134,14 +161,13 @@ final class GatewayAPI {
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let ok = obj["ok"] as? Bool, !ok {
             let err = (obj["error"] as? String) ?? "设备未响应"
-            throw GatewayError.httpError(200, err)
+            throw GatewayError.unavailable(err)
         }
     }
 
     func lookupDictionary(baseURL: String, query: String) async throws -> DictLookupResponse {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        guard let url = URL(string: baseURL + "/api/admin/dict/lookup?q=\(q)&limit=20") else { throw GatewayError.badURL }
-        let (data, resp) = try await session.data(from: url)
+        guard let url = Self.dictionaryLookupURL(baseURL: baseURL, query: query, limit: 20) else { throw GatewayError.badURL }
+        let (data, resp) = try await session.data(for: adminRequest(url))
         try validate(resp, data)
         return try JSONDecoder().decode(DictLookupResponse.self, from: data)
     }
@@ -154,8 +180,7 @@ final class GatewayAPI {
             "meaning": entry.translation ?? entry.definition ?? "",
             "deck": deck,
         ]
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = adminRequest(url, method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, resp) = try await session.data(for: req)
@@ -165,8 +190,7 @@ final class GatewayAPI {
     func uploadPhotoBackup(baseURL: String, pngData: Data, filename: String = "iphone_push.png") async throws {
         guard let url = URL(string: baseURL + "/api/admin/photos/upload") else { throw GatewayError.badURL }
         let boundary = "Boundary-\(UUID().uuidString)"
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = adminRequest(url, method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
@@ -181,8 +205,7 @@ final class GatewayAPI {
 
     func fetchTelemetryHistory(baseURL: String, hours: Int) async throws -> TelemetryHistoryResponse {
         guard let url = URL(string: baseURL + "/api/admin/telemetry/history?hours=\(hours)") else { throw GatewayError.badURL }
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        let (data, resp) = try await session.data(for: request)
+        let (data, resp) = try await session.data(for: adminRequest(url))
         try validate(resp, data)
         let history = try JSONDecoder().decode(TelemetryHistoryResponse.self, from: data)
         guard history.hours == hours else { throw URLError(.cannotParseResponse) }
@@ -191,15 +214,14 @@ final class GatewayAPI {
 
     func fetchVoiceHistory(baseURL: String, limit: Int = 20) async throws -> [VoiceHistoryItem] {
         guard let url = URL(string: baseURL + "/api/admin/voice/history?limit=\(limit)") else { throw GatewayError.badURL }
-        let (data, resp) = try await session.data(from: url)
+        let (data, resp) = try await session.data(for: adminRequest(url))
         try validate(resp, data)
         return try JSONDecoder().decode(VoiceHistoryResponse.self, from: data).items ?? []
     }
 
     func askAIText(baseURL: String, text: String, model: String? = nil) async throws -> VoiceAskTextResponse {
         guard let url = URL(string: baseURL + "/api/admin/voice/ask_text") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = adminRequest(url, method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["text": text]
         if let m = model, !m.isEmpty { body["model"] = m }
@@ -212,12 +234,8 @@ final class GatewayAPI {
     func performAIAction(_ action: AIAction, baseURL: String) async throws {
         let path = action == .reset ? "/api/admin/voice/reset" : "/api/admin/ai/model"
         guard let url = URL(string: baseURL + path) else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
-        switch action {
-        case .reset:
-            req.httpMethod = "POST"
-        case .selectModel(let model):
-            req.httpMethod = "PUT"
+        var req = adminRequest(url, method: action == .reset ? "POST" : "PUT")
+        if case .selectModel(let model) = action {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(["model": model])
         }
@@ -228,15 +246,14 @@ final class GatewayAPI {
 
     func fetchAIOverview(baseURL: String, days: Int = 7) async throws -> AIOverviewResponse {
         guard let url = URL(string: baseURL + "/api/admin/ai/overview?days=\(days)") else { throw GatewayError.badURL }
-        let (data, resp) = try await session.data(from: url)
+        let (data, resp) = try await session.data(for: adminRequest(url))
         try validate(resp, data)
         return try JSONDecoder().decode(AIOverviewResponse.self, from: data)
     }
 
     func fetchAvailableAIModels(baseURL: String) async throws -> [String] {
         guard let url = URL(string: baseURL + "/api/admin/ai/models") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = adminRequest(url, method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
         let (data, resp) = try await session.data(for: req)
@@ -250,15 +267,14 @@ final class GatewayAPI {
 
     func fetchDailyCalendar(baseURL: String) async throws -> DailyCalendarInfo {
         guard let url = URL(string: baseURL + "/api/admin/daily/calendar") else { throw GatewayError.badURL }
-        let (data, resp) = try await session.data(from: url)
+        let (data, resp) = try await session.data(for: adminRequest(url))
         try validate(resp, data)
         return try JSONDecoder().decode(DailyCalendarInfo.self, from: data)
     }
 
     func toggleDailyCalendar(baseURL: String, enabled: Bool) async throws {
         guard let url = URL(string: baseURL + "/api/admin/daily/calendar/toggle") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "PUT"
+        var req = adminRequest(url, method: "PUT")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["enabled": enabled])
         let (data, resp) = try await session.data(for: req)
@@ -267,16 +283,14 @@ final class GatewayAPI {
 
     func regenerateDailyCalendar(baseURL: String) async throws -> DailyCalendarInfo {
         guard let url = URL(string: baseURL + "/api/admin/daily/calendar/generate") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: adminRequest(url, method: "POST"))
         try validate(resp, data)
         return try JSONDecoder().decode(DailyCalendarInfo.self, from: data)
     }
 
     func downloadDailyCalendarEpimg(baseURL: String, token: String) async throws -> Data {
         guard let url = URL(string: baseURL + "/api/v1/daily/calendar.epimg") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Device-Token") }
         let (data, resp) = try await session.data(for: req)
         try validate(resp, data)
@@ -284,12 +298,13 @@ final class GatewayAPI {
     }
 
     func downloadMorningBriefEpimg(baseURL: String, token: String) async throws -> Data {
-        // Trigger fresh generation first, then download 5000B 1-bit epimg
+        // Trigger fresh generation first, surfacing authentication errors instead of serving stale data silently.
         if let genURL = URL(string: baseURL + "/api/admin/daily/brief") {
-            _ = try? await session.data(from: genURL)
+            let (genData, genResp) = try await session.data(for: adminRequest(genURL))
+            try validate(genResp, genData)
         }
         guard let url = URL(string: baseURL + "/api/v1/daily/brief.epimg") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Device-Token") }
         let (data, resp) = try await session.data(for: req)
         try validate(resp, data)
@@ -299,8 +314,7 @@ final class GatewayAPI {
     func fetchBooks(baseURL: String) async throws -> [GatewayBook] {
         struct Library: Decodable { let books: [GatewayBook] }
         guard let url = URL(string: baseURL + "/api/admin/books") else { throw GatewayError.badURL }
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: adminRequest(url))
         try validate(response, data)
         return try JSONDecoder().decode(Library.self, from: data).books
     }
@@ -310,17 +324,25 @@ final class GatewayAPI {
         guard let url = URL(string: baseURL + "/api/admin/books/upload") else { throw GatewayError.badURL }
         let safeName = filename.components(separatedBy: CharacterSet(charactersIn: "\r\n\\\"")).joined(separator: "_")
         let boundary = "Boundary-\(UUID().uuidString)"
-        var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
-        body.append(fileData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: tmpURL)
+        do {
+            try handle.write(contentsOf: Data("--\(boundary)\r\n".utf8))
+            try handle.write(contentsOf: Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+            try handle.write(contentsOf: Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+            try handle.write(contentsOf: fileData)
+            try handle.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = adminRequest(url, method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: req, from: body, delegate: BookUploadDelegate(progress))
+        let (data, response) = try await session.upload(for: req, fromFile: tmpURL, delegate: BookUploadDelegate(progress))
         try validate(response, data)
         return try GatewayBook.confirmedUpload(data)
     }

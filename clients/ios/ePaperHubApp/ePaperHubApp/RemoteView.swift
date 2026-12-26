@@ -281,18 +281,19 @@ struct RemoteView: View {
         let caption: String
         if qrMode == 0 {
             let s = qrSSID.trimmingCharacters(in: .whitespaces)
-            let p = qrPass
-            payload = p.isEmpty ? "WIFI:T:nopass;S:\(s);;" : "WIFI:T:WPA;S:\(s);P:\(p);;"
+            payload = WiFiQRFormatter.payload(ssid: s, password: qrPass)
             caption = "WiFi: \(s)"
         } else {
             let t = qrText.trimmingCharacters(in: .whitespacesAndNewlines)
             payload = t
             caption = String(t.prefix(18))
         }
-        if let res = ImageDitherer.generateQR(payload: payload, caption: caption) {
-            qrResult = await bridge.pushPhoto(setStandby: false) { res.epdBytes }
-        } else {
-            qrResult = .preparationFailed("二维码生成失败")
+        qrResult = await bridge.pushPhoto(setStandby: false) {
+            let bytes = await Task.detached(priority: .userInitiated) {
+                ImageDitherer.generateQR(payload: payload, caption: caption)?.epdBytes
+            }.value
+            guard let bytes else { throw PhotoResult.preparationFailed("二维码生成失败") }
+            return bytes
         }
         pushingQR = false
     }

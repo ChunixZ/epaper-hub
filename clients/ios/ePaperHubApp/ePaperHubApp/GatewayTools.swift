@@ -228,7 +228,7 @@ private struct MijiaRowView: View {
             }
             if device.online && (device.on ?? false) && (device.has_color_temp ?? false) {
                 let lo = Double(device.ct_min ?? 2700)
-                let hi = Double(device.ct_max ?? 6500)
+                let hi = max(lo + 100, Double(device.ct_max ?? 6500))
                 HStack {
                     Image(systemName: "thermometer.sun").font(.caption2).foregroundStyle(.secondary)
                     Slider(value: $ct, in: lo...hi, step: 100) { editing in
@@ -239,5 +239,15 @@ private struct MijiaRowView: View {
             }
         }
         .padding(.vertical, 3)
+        .onChange(of: device.brightness) { newVal in
+            if let v = newVal { bri = Double(max(1, min(100, v))) }
+        }
+        .onChange(of: device.color_temp) { newVal in
+            if let v = newVal {
+                let lo = Double(device.ct_min ?? 2700)
+                let hi = max(lo + 100, Double(device.ct_max ?? 6500))
+                ct = min(hi, max(lo, Double(v)))
+            }
+        }
     }
 }

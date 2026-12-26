@@ -40,6 +40,10 @@ final class PhotoTransferQueue {
         guard !Task.isCancelled else { return .cancelled }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { completion in
+                if Task.isCancelled {
+                    completion.resume(returning: .cancelled)
+                    return
+                }
                 jobs.append(Job(id: id, send: send, completion: completion))
                 if jobs.count == 1 { startNext() }
             }
