@@ -1,5 +1,81 @@
+import Combine
 import Foundation
 import Security
+
+struct LANHostSnapshot: Decodable {
+    let hosts: [LANHostStatus]
+    let alert_banner: String
+    var ts: TimeInterval? = nil
+    var weather: HomeWeather? = nil
+    var telemetry: HomeTelemetry? = nil
+    var ai_usage: HomeAIUsage? = nil
+}
+
+struct HomeWeather: Decodable {
+    let ok: Bool?
+    let city: String?
+    let weather_text: String?
+    let temp_c: Double?
+    let updated_ts: TimeInterval?
+}
+
+struct HomeTelemetry: Decodable {
+    let ts: TimeInterval?
+    let temp_c: Double?
+    let hum_pct: Double?
+    let bat_pct: Int?
+
+    func isFresh(at date: Date) -> Bool {
+        guard let ts, ts > 0 else { return false }
+        return (0...7200).contains(date.timeIntervalSince1970 - ts)
+    }
+}
+
+struct HomeAIUsage: Decodable {
+    let today_calls: Int?
+    let today_usd: Double?
+}
+
+enum StatusReportInterval: Int, CaseIterable {
+    case off = 0, quarterHour = 15, halfHour = 30, hour = 60, twoHours = 120, sixHours = 360, day = 1440
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .quarterHour: return "15 分钟"
+        case .halfHour: return "30 分钟"
+        case .hour: return "1 小时（默认）"
+        case .twoHours: return "2 小时"
+        case .sixHours: return "6 小时"
+        case .day: return "24 小时"
+        }
+    }
+}
+
+struct StatusReportingSettings: Decodable {
+    let interval_minutes: Int
+    let applied_interval_minutes: Int?
+    let supported: Bool
+    let last_report: TimeInterval?
+
+    var applied: Bool { supported && applied_interval_minutes == interval_minutes }
+}
+
+struct LANHostStatus: Decodable {
+    let id: Int?
+    let host_type: String?
+    let ping_ms: Double?
+    var alerts: [String]?
+    let name: String
+    let online: Bool
+    let ts: TimeInterval?
+    var cpu_pct: Double?
+    let mem_pct: Double?
+    let disk_pct: Double?
+    let temp_c: Double?
+    let docker_ok: Int?
+    let docker_total: Int?
+}
 
 enum KeychainStore {
     private static let service = "com.epaperhub.companion"
@@ -97,6 +173,79 @@ final class AppSettingsStore: ObservableObject {
     }
 }
 
+struct NetworkConfigStatus {
+    private(set) var requestID: UInt16?
+    private(set) var saved = false
+    private(set) var message = ""
+    var pending: Bool { requestID != nil }
+
+    mutating func begin(_ id: UInt16) -> Bool {
+        guard !pending else { return false }
+        requestID = id
+        saved = false
+        message = "已发送配置，等待设备接收"
+        return true
+    }
+
+    mutating func receive(_ id: UInt16, ok: Bool, phase: String?) -> Bool {
+        guard id == requestID else { return false }
+        switch phase {
+        case "received" where ok && !saved:
+            message = "设备已收到配置，正在保存"
+            return true
+        case "saved" where ok:
+            saved = true
+            message = "配置已保存，等待联网验证"
+            return true
+        case "verified" where ok:
+            saved = true
+            message = "配置已保存，已通过首选 Wi-Fi 连接网关"
+        case "unverified" where ok:
+            saved = true
+            message = "配置已保存，当前没有启用可验证的 Wi-Fi"
+        case "unreachable" where !ok:
+            saved = true
+            message = "配置已保存，但首选 Wi-Fi 未连通网关，请检查密码和网关地址"
+        case "busy" where !ok: message = "设备仍在处理上一条配置，请稍后重试"
+        case "invalid" where !ok: message = "配置无效或网络已移除，请刷新后重试"
+        case "save_failed" where !ok: message = "设备保存失败，请重试"
+        case nil: message = ok ? "旧版固件已接收配置，保存和联网结果待确认" : "设备未接收配置"
+        default: return false
+        }
+        requestID = nil
+        return true
+    }
+
+    mutating func interrupt(_ reason: String) {
+        guard pending else { return }
+        requestID = nil
+        message = reason + (saved ? "，配置已保存，联网结果待确认" : "，配置是否保存待确认")
+    }
+}
+
+// The high sequence bit means more bytes follow. Decode only complete
+// snapshots, as a frame boundary can split a UTF-8 character.
+struct StatusReply {
+    private var requestID: UInt16?
+    private var next: UInt16 = 0
+    private var bytes = Data()
+
+    init(requestID: UInt16? = nil) { self.requestID = requestID }
+
+    mutating func receive(id: UInt16, sequence: UInt16, payload: Data) -> DeviceStatusSnapshot? {
+        guard id == requestID else { return nil }
+        guard (sequence & 0x7fff) == next, !payload.isEmpty, bytes.count + payload.count < 1536 else {
+            self = StatusReply()
+            return nil
+        }
+        bytes.append(payload)
+        next += 1
+        guard sequence & 0x8000 == 0 else { return nil }
+        defer { self = StatusReply() }
+        return try? JSONDecoder().decode(DeviceStatusSnapshot.self, from: bytes)
+    }
+}
+
 struct DeviceStatusSnapshot: Codable {
     var ver: String?
     var slot: String?
@@ -109,18 +258,13 @@ struct DeviceStatusSnapshot: Codable {
     var nmod: Int?
     var ssid: String?
     var wifi_list: [String]?
+    var clock_ts: Int?
+    var telemetry_ts: Int?
+    var diag_ts: Int?
+    var report_interval_minutes: Int?
 
     var modeName: String {
-        switch mode ?? -1 {
-        case 0: return "1 时钟天气"
-        case 1: return "2 状态监控"
-        case 2: return "3 语音助手"
-        case 3: return "4 电子书"
-        case 4: return "5 背单词"
-        case 5: return "6 电子相框"
-        case 6: return "7 系统设置"
-        default: return "未知"
-        }
+        mode.flatMap(ScreenMode.init(rawValue:))?.title ?? "—"
     }
 
     var netModeName: String {
@@ -200,15 +344,57 @@ struct TelemetryPoint: Identifiable, Decodable {
     let hum_pct: Double?
     let bat_v: Double?
     let bat_pct: Int?
+    let discharge_id: Int?
+    let usb_powered: Bool?
+    let mode: String?
 
     var id: Int { ts }
     var date: Date { Date(timeIntervalSince1970: TimeInterval(ts)) }
 }
 
 struct TelemetryHistoryResponse: Decodable {
-    let hours: Int?
-    let points: [TelemetryPoint]?
-    let alert_banner: String?
+    let hours: Int
+    let points: [TelemetryPoint]
+}
+
+struct AIChatBubble: Identifiable {
+    let id = UUID()
+    let isUser: Bool
+    let text: String
+    let model: String?
+    let toolActions: [String]
+}
+
+@MainActor
+final class AIConversation: ObservableObject {
+    @Published var selectedModel = ""
+    @Published var messages: [AIChatBubble] = []
+    @Published private(set) var pendingAction: AIAction?
+    @Published var failedAction: (action: AIAction, reason: String)?
+    // Reset clears the gateway conversation context but not its history endpoint.
+    private(set) var didReset = false
+
+    func perform(_ action: AIAction, request: () async throws -> Void) async -> Bool {
+        guard pendingAction == nil else { return false }
+        pendingAction = action
+        failedAction = nil
+        defer { pendingAction = nil }
+        do {
+            try await request()
+            try Task.checkCancellation()
+            switch action {
+            case .selectModel(let model):
+                selectedModel = model
+            case .reset:
+                didReset = true
+                messages.removeAll()
+            }
+            return true
+        } catch {
+            failedAction = (action, GatewayError.describe(error))
+            return false
+        }
+    }
 }
 
 struct VoiceHistoryItem: Identifiable, Decodable {
@@ -276,4 +462,123 @@ struct DailyCalendarInfo: Decodable {
     let good: String?
     let avoid: String?
     let quote: String?
+}
+
+// The ESP32 confirms receipt before running OTA. Only a new status response
+// from the original peripheral after a disconnect can confirm the installed version.
+struct FirmwareUpdate {
+    enum Phase: Equatable {
+        case sent, received, checking, updating(Int), rebooting, waitingForReconnect, verifying
+        case confirmed, mismatch(String), failed(String), expired
+    }
+
+    let deviceID: UUID
+    let target: String
+    private(set) var phase: Phase = .sent
+    private var verificationID: UInt16?
+    private let otaRequestID: UInt16?
+
+    init(deviceID: UUID, target: String, requestID: UInt16? = nil) {
+        self.otaRequestID = requestID
+        self.deviceID = deviceID
+        self.target = target
+    }
+
+    var isPending: Bool {
+        switch phase {
+        case .sent, .received, .checking, .updating, .rebooting, .waitingForReconnect, .verifying: return true
+        default: return false
+        }
+    }
+
+    var message: String {
+        switch phase {
+        case .sent: return "已发送升级请求，等待设备确认"
+        case .received: return "设备已收到升级请求，等待检查"
+        case .checking: return "微雪正在检查更新"
+        case .updating(let pct): return "固件升级 \(pct)%，请勿断电"
+        case .rebooting: return "固件已写入，等待微雪重启并核对版本"
+        case .waitingForReconnect: return "等待原设备重新连接，目标版本 \(target)"
+        case .verifying: return "已重连，正在核对固件版本"
+        case .confirmed: return "升级成功，已核实 \(target)"
+        case .mismatch(let version): return "重连后上报 \(version)，与目标 \(target) 不符"
+        case .failed(let reason): return reason
+        case .expired: return "未能在 5 分钟内核实 \(target)，请检查微雪屏幕和上报版本"
+        }
+    }
+
+    mutating func acknowledge(checking: Bool) {
+        guard phase == .sent || phase == .received else { return }
+        phase = checking ? .checking : .received
+    }
+
+    mutating func receiveOTA(from id: UUID, requestID: UInt16, event: String,
+                             percent: Int?, reason: String?) -> Bool {
+        guard id == deviceID, requestID == otaRequestID, isPending,
+              phase != .waitingForReconnect, phase != .verifying, phase != .rebooting else { return false }
+        switch event {
+        case "progress":
+            guard let percent, (0...100).contains(percent) else { return false }
+            if case .updating(let last) = phase, percent <= last { return false }
+            phase = .updating(percent)
+        case "rebooting":
+            phase = .rebooting
+        case "failed":
+            switch reason {
+            case "LOW BATTERY": fail("电量低于 30%，请接入电源再升级")
+            case "NETWORK": fail("微雪未能连接 Wi-Fi 或蓝牙中转")
+            case "NO TF": fail("蓝牙升级需要 TF 卡，请插卡后重试")
+            case "CHECK FAILED": fail("无法从网关获取固件信息")
+            case "NO FIRMWARE": fail("网关没有可用固件")
+            case "VERSION CHANGED": fail("目标版本已变化，请重新检查更新")
+            case "CANCELLED": fail("微雪已取消升级")
+            case "SHA256 ERR": fail("固件摘要校验失败，请检查网关上的固件")
+            case "BLE DL FAIL", "TIMEOUT", "INCOMPLETE": fail("固件下载中断，请检查连接后重试")
+            case "FLASH ERR": fail("固件写入失败")
+            default: fail("升级失败（\(reason ?? "原因未知")）")
+            }
+        default: return false
+        }
+        return true
+    }
+
+    mutating func fail(_ reason: String) {
+        if isPending { phase = .failed(reason) }
+    }
+
+    mutating func disconnected(_ id: UUID) {
+        guard id == deviceID, isPending else { return }
+        verificationID = nil
+        phase = .waitingForReconnect
+    }
+
+    mutating func requestedStatus(from id: UUID, requestID: UInt16) {
+        guard id == deviceID, phase == .waitingForReconnect || phase == .verifying else { return }
+        verificationID = requestID
+        phase = .verifying
+    }
+
+    mutating func verify(_ version: String?, from id: UUID, requestID: UInt16) {
+        guard phase == .verifying, id == deviceID, requestID == verificationID,
+              let version, !version.isEmpty else { return }
+        phase = version == target ? .confirmed : .mismatch(version)
+    }
+
+    mutating func expire() {
+        if isPending { phase = .expired }
+    }
+}
+
+extension OtaLatestInfo {
+    var packageDescription: String {
+        guard let size, size > 0 else { return "大小未知" }
+        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+
+    var releaseNotes: String {
+        guard let text = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return "暂无更新说明"
+        }
+        return text
+    }
 }

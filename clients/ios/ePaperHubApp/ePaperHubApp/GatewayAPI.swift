@@ -2,24 +2,91 @@ import Foundation
 
 enum GatewayError: LocalizedError {
     case badURL
+    case unconfirmed
+    case unavailable(String)
     case httpError(Int, String)
+
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case GatewayError.httpError(401, _), GatewayError.httpError(403, _):
+            return "网关鉴权失败"
+        case GatewayError.httpError(let code, _):
+            return "网关返回 HTTP \(code)"
+        case GatewayError.unavailable(let message): return message
+        case GatewayError.unconfirmed:
+            return "网关未确认操作"
+        case GatewayError.badURL:
+            return "网关地址无效"
+        case URLError.timedOut:
+            return "网关请求超时"
+        case is DecodingError, URLError.cannotParseResponse:
+            return "网关数据格式异常"
+        default:
+            return "无法连接网关"
+        }
+    }
 
     var errorDescription: String? {
         switch self {
+        case .unavailable(let message): return message
+        case .unconfirmed: return "网关未确认操作"
         case .badURL: return "网关地址格式无效"
         case .httpError(let code, let msg): return "HTTP \(code): \(msg)"
         }
     }
 }
 
+enum AIAction: Equatable {
+    case selectModel(String)
+    case reset
+
+    var title: String {
+        switch self {
+        case .selectModel(let model): return "切换到 " + model
+        case .reset: return "开始新对话"
+        }
+    }
+
+    func validateReply(_ data: Data) throws {
+        struct Reply: Decodable {
+            let ok: Bool
+            let model: String?
+        }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        guard reply.ok else { throw GatewayError.unconfirmed }
+        if case .selectModel(let model) = self, model != reply.model { throw GatewayError.unconfirmed }
+    }
+}
+
 final class GatewayAPI {
     private let session: URLSession
 
-    init() {
+    init(session: URLSession? = nil) {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 90
-        self.session = URLSession(configuration: cfg)
+        self.session = session ?? URLSession(configuration: cfg)
+    }
+
+    func fetchReaders(baseURL: String, token: String) async throws -> ReaderList {
+        let (code, data) = try await forwardRaw(baseURL: baseURL, token: token,
+            method: "GET", path: "/api/v1/devices/xteink-x4", contentType: "", body: nil)
+        if code == 404 { throw GatewayError.unavailable("网关尚不支持 X4 查询") }
+        guard code == 200 else { throw GatewayError.httpError(code, "网关错误") }
+        return try JSONDecoder().decode(ReaderList.self, from: data)
+    }
+
+    func statusReporting(baseURL: String, token: String, interval: StatusReportInterval? = nil) async throws -> StatusReportingSettings {
+        let body = try interval.map { try JSONEncoder().encode(["interval_minutes": $0.rawValue]) }
+        let (code, data) = try await forwardRaw(baseURL: baseURL, token: token,
+            method: interval == nil ? "GET" : "PUT", path: "/api/v1/devices/esp32-s3-epaper-154/reporting",
+            contentType: "application/json", body: body)
+        if code == 404 { throw GatewayError.unavailable("网关尚不支持微雪定时上报，请升级网关") }
+        guard code == 200 else { throw GatewayError.httpError(code, "网关错误") }
+        let result = try JSONDecoder().decode(StatusReportingSettings.self, from: data)
+        guard StatusReportInterval(rawValue: result.interval_minutes) != nil else { throw GatewayError.unconfirmed }
+        if let interval, result.interval_minutes != interval.rawValue { throw GatewayError.unconfirmed }
+        return result
     }
 
     func forwardRaw(baseURL: String, token: String, method: String, path: String, contentType: String, body: Data?) async throws -> (Int, Data) {
@@ -35,17 +102,13 @@ final class GatewayAPI {
         return (code, data)
     }
 
-    func checkHealth(baseURL: String) async -> (Bool, Int) {
-        let t0 = Date()
-        guard let url = URL(string: baseURL + "/api/v1/health") else { return (false, 0) }
-        do {
-            let (_, resp) = try await session.data(from: url)
-            let ms = Int(Date().timeIntervalSince(t0) * 1000)
-            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
-            return (ok, ms)
-        } catch {
-            return (false, 0)
-        }
+    func fetchHostSnapshot(baseURL: String, token: String) async throws -> LANHostSnapshot {
+        guard let url = URL(string: baseURL + "/api/v1/kiosk/snapshot") else { throw GatewayError.badURL }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "X-Device-Token") }
+        let (data, response) = try await session.data(for: request)
+        try validate(response, data)
+        return try JSONDecoder().decode(LANHostSnapshot.self, from: data)
     }
 
     func fetchMijiaDevices(baseURL: String) async throws -> [MijiaDeviceItem] {
@@ -118,9 +181,12 @@ final class GatewayAPI {
 
     func fetchTelemetryHistory(baseURL: String, hours: Int) async throws -> TelemetryHistoryResponse {
         guard let url = URL(string: baseURL + "/api/admin/telemetry/history?hours=\(hours)") else { throw GatewayError.badURL }
-        let (data, resp) = try await session.data(from: url)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        let (data, resp) = try await session.data(for: request)
         try validate(resp, data)
-        return try JSONDecoder().decode(TelemetryHistoryResponse.self, from: data)
+        let history = try JSONDecoder().decode(TelemetryHistoryResponse.self, from: data)
+        guard history.hours == hours else { throw URLError(.cannotParseResponse) }
+        return history
     }
 
     func fetchVoiceHistory(baseURL: String, limit: Int = 20) async throws -> [VoiceHistoryItem] {
@@ -143,12 +209,21 @@ final class GatewayAPI {
         return try JSONDecoder().decode(VoiceAskTextResponse.self, from: data)
     }
 
-    func resetAIConversation(baseURL: String) async throws {
-        guard let url = URL(string: baseURL + "/api/admin/voice/reset") else { throw GatewayError.badURL }
+    func performAIAction(_ action: AIAction, baseURL: String) async throws {
+        let path = action == .reset ? "/api/admin/voice/reset" : "/api/admin/ai/model"
+        guard let url = URL(string: baseURL + path) else { throw GatewayError.badURL }
         var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        let (data, resp) = try await session.data(for: req)
-        try validate(resp, data)
+        switch action {
+        case .reset:
+            req.httpMethod = "POST"
+        case .selectModel(let model):
+            req.httpMethod = "PUT"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONEncoder().encode(["model": model])
+        }
+        let (data, response) = try await session.data(for: req)
+        try validate(response, data)
+        try action.validateReply(data)
     }
 
     func fetchAIOverview(baseURL: String, days: Int = 7) async throws -> AIOverviewResponse {
@@ -171,16 +246,6 @@ final class GatewayAPI {
             return list
         }
         return []
-    }
-
-    func setActiveAIModel(baseURL: String, model: String) async throws {
-        guard let url = URL(string: baseURL + "/api/admin/ai/model") else { throw GatewayError.badURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "PUT"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
-        let (data, resp) = try await session.data(for: req)
-        try validate(resp, data)
     }
 
     func fetchDailyCalendar(baseURL: String) async throws -> DailyCalendarInfo {
@@ -231,12 +296,23 @@ final class GatewayAPI {
         return data
     }
 
-    func uploadEBook(baseURL: String, filename: String, data fileData: Data) async throws {
+    func fetchBooks(baseURL: String) async throws -> [GatewayBook] {
+        struct Library: Decodable { let books: [GatewayBook] }
+        guard let url = URL(string: baseURL + "/api/admin/books") else { throw GatewayError.badURL }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        let (data, response) = try await session.data(for: request)
+        try validate(response, data)
+        return try JSONDecoder().decode(Library.self, from: data).books
+    }
+
+    func uploadEBook(baseURL: String, filename: String, data fileData: Data,
+                     progress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> GatewayBook {
         guard let url = URL(string: baseURL + "/api/admin/books/upload") else { throw GatewayError.badURL }
+        let safeName = filename.components(separatedBy: CharacterSet(charactersIn: "\r\n\\\"")).joined(separator: "_")
         let boundary = "Boundary-\(UUID().uuidString)"
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
         body.append(fileData)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
@@ -244,9 +320,9 @@ final class GatewayAPI {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
-        let (respData, resp) = try await session.data(for: req)
-        try validate(resp, respData)
+        let (data, response) = try await session.upload(for: req, from: body, delegate: BookUploadDelegate(progress))
+        try validate(response, data)
+        return try GatewayBook.confirmedUpload(data)
     }
 
     private func validate(_ resp: URLResponse, _ data: Data) throws {
@@ -255,5 +331,20 @@ final class GatewayAPI {
             let text = String(data: data, encoding: .utf8) ?? ""
             throw GatewayError.httpError(code, text)
         }
+    }
+}
+
+private final class BookUploadDelegate: NSObject, URLSessionTaskDelegate {
+    let report: @MainActor @Sendable (Double) -> Void
+
+    init(_ report: @escaping @MainActor @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let fraction = min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+        Task { @MainActor in report(fraction) }
     }
 }

@@ -4,24 +4,26 @@ import Speech
 import SwiftUI
 
 struct AIView: View {
+    @EnvironmentObject private var gatewayStore: GatewayStore
     @EnvironmentObject var settings: AppSettingsStore
     @EnvironmentObject var bridge: BLEBridgeManager
 
     @StateObject private var speech = AISpeechRecognizer()
     @StateObject private var speaker = AITTSPlayer()
 
-    @State private var messages: [AIChatBubble] = []
+    @StateObject private var chat = AIConversation()
     @State private var inputText: String = ""
     @State private var sending: Bool = false
     @State private var autoPushToEPaper: Bool = false
 
     @State private var overview: AIOverviewResponse?
     @State private var availableModels: [String] = []
-    @State private var selectedModel: String = ""
     @State private var loadingModels: Bool = false
     @State private var showUsageSheet: Bool = false
     @State private var toastTip: String = ""
     @State private var sentExcerpt = false
+
+    private var busy: Bool { sending || chat.pendingAction != nil }
 
     private func pushReply(_ text: String, pin: Bool) {
         var preview = ""
@@ -37,7 +39,6 @@ struct AIView: View {
 
     private let quickPrompts: [(String, String)] = [
         ("🏠 室内温湿度", "查询一下家里现在的室内温湿度和墨水屏电量"),
-        ("🖥️ 主机状态", "帮我检查一下局域网主机和 Docker 容器状态"),
         ("💡 打开台灯", "帮我打开台灯"),
         ("🌙 关闭台灯", "帮我关闭台灯"),
         ("📖 查单词", "帮我查一下 ephemeral 的音标和中文意思"),
@@ -56,13 +57,9 @@ struct AIView: View {
                         } else {
                             ForEach(availableModels, id: \.self) { mdl in
                                 Button {
-                                    selectedModel = mdl
-                                    Task {
-                                        try? await bridge.gatewayAPI.setActiveAIModel(baseURL: settings.normalizedBaseURL, model: mdl)
-                                        toastTip = "已切换模型：\(mdl) ✓"
-                                    }
+                                    Task { await perform(.selectModel(mdl)) }
                                 } label: {
-                                    if mdl == selectedModel {
+                                    if mdl == chat.selectedModel {
                                         Label(mdl, systemImage: "checkmark")
                                     } else {
                                         Text(mdl)
@@ -74,7 +71,7 @@ struct AIView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "sparkles")
                                 .font(.caption)
-                            Text(selectedModel.isEmpty ? (overview?.model ?? "默认模型") : selectedModel)
+                            Text(chat.selectedModel.isEmpty ? (overview?.model ?? "默认模型") : chat.selectedModel)
                                 .font(.caption.bold())
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
@@ -85,6 +82,7 @@ struct AIView: View {
                         .background(Color(.secondarySystemBackground))
                         .clipShape(Capsule())
                     }
+                    .disabled(busy || speech.isRecording)
 
                     Spacer()
 
@@ -113,17 +111,14 @@ struct AIView: View {
                 // 2. Quick Prompt Chips
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        quickPromptButton("🖥️ 主机状态") {
+                            Task { await sendMessage(hostStatus: true) }
+                        }
                         ForEach(quickPrompts, id: \.0) { label, prompt in
-                            Button(label) {
+                            quickPromptButton(label) {
                                 inputText = prompt
                                 Task { await sendMessage() }
                             }
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(Capsule())
-                            .disabled(sending)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -137,7 +132,7 @@ struct AIView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 12) {
-                            if messages.isEmpty {
+                            if chat.messages.isEmpty {
                                 VStack(spacing: 10) {
                                     Image(systemName: "sparkles.rectangle.stack.fill")
                                         .font(.system(size: 40))
@@ -145,14 +140,14 @@ struct AIView: View {
                                         .padding(.top, 44)
                                     Text("ePaper Hub AI 语音 & 智能家居助手")
                                         .font(.headline)
-                                    Text("支持多轮对话、米家控灯、局域网主机巡检、牛津查词；回复可一键推送至墨水屏或固定在锁屏底部。")
+                                    Text("可以查询主机、控制米家或查词，也可以把回复发送至微雪。")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .multilineTextAlignment(.center)
                                         .padding(.horizontal, 28)
                                 }
                             } else {
-                                ForEach(messages) { msg in
+                                ForEach(chat.messages) { msg in
                                     bubbleRow(msg)
                                         .id(msg.id)
                                 }
@@ -161,7 +156,7 @@ struct AIView: View {
                             if sending {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
-                                    Text("AI 思考与执行工具中...")
+                                    Text("正在获取回复…")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     Spacer()
@@ -172,14 +167,26 @@ struct AIView: View {
                         }
                         .padding(.vertical, 12)
                     }
-                    .onChange(of: messages.count) { _ in
-                        if let last = messages.last {
+                    .onChange(of: chat.messages.count) { _ in
+                        if let last = chat.messages.last {
                             withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                         }
                     }
                 }
 
-                if !toastTip.isEmpty {
+                if let pendingAction = chat.pendingAction {
+                    ProgressView(pendingAction.title + "…").font(.caption)
+                } else if let failedAction = chat.failedAction {
+                    HStack {
+                        Text("\(failedAction.action.title)失败 · \(failedAction.reason)")
+                            .foregroundStyle(.red)
+                        Button("重试") { Task { await perform(failedAction.action) } }
+                            .disabled(busy || speech.isRecording)
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                } else if !toastTip.isEmpty {
                     Text(toastTip)
                         .font(.caption2)
                         .foregroundStyle(.green)
@@ -217,6 +224,7 @@ struct AIView: View {
                                 .font(.system(size: 30))
                                 .foregroundStyle(speech.isRecording ? .red : .blue)
                         }
+                        .disabled(busy)
 
                         TextField(speech.isRecording ? "正在聆听，说完再点停止发送..." : "向 AI 提问、控米家或查主机...", text: $inputText, axis: .vertical)
                             .lineLimit(1...4)
@@ -234,7 +242,7 @@ struct AIView: View {
                         .disabled(!canSend)
                     }
 
-                    HStack {
+                    Group {
                         Toggle(isOn: $autoPushToEPaper) {
                             Label("回复自动推至微雪（长文截取开头）", systemImage: "display")
                                 .font(.caption2)
@@ -259,10 +267,11 @@ struct AIView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await resetConversation() }
+                        Task { await perform(.reset) }
                     } label: {
                         Label("新对话", systemImage: "square.and.pencil")
                     }
+                    .disabled(busy || speech.isRecording)
                 }
             }
             .sheet(isPresented: $showUsageSheet) {
@@ -275,7 +284,17 @@ struct AIView: View {
     }
 
     private var canSend: Bool {
-        !sending && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !busy && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func quickPromptButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(label, action: action)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(Color(.secondarySystemBackground))
+            .clipShape(Capsule())
+            .disabled(busy)
     }
 
     @ViewBuilder
@@ -308,19 +327,21 @@ struct AIView: View {
                         if let m = msg.model, !m.isEmpty {
                             Text(m).font(.caption2).foregroundStyle(.tertiary)
                         }
-                        Button {
-                            pushReply(msg.text, pin: false)
-                        } label: {
-                            Label("推至微雪", systemImage: "display")
-                        }
-                        .disabled(!bridge.isConnected)
+                        Group {
+                            Button {
+                                pushReply(msg.text, pin: false)
+                            } label: {
+                                Label("推至微雪", systemImage: "display")
+                            }
+                            .disabled(!bridge.isConnected)
 
-                        Button {
-                            pushReply(msg.text, pin: true)
-                        } label: {
-                            Label("固定到微雪", systemImage: "pin")
+                            Button {
+                                pushReply(msg.text, pin: true)
+                            } label: {
+                                Label("固定到微雪", systemImage: "pin")
+                            }
+                            .disabled(!bridge.isConnected)
                         }
-                        .disabled(!bridge.isConnected)
 
                         Button {
                             speaker.speak(msg.text)
@@ -345,13 +366,13 @@ struct AIView: View {
     }
 
     private func loadInitialData() async {
-        async let ovTask = try? bridge.gatewayAPI.fetchAIOverview(baseURL: settings.normalizedBaseURL)
-        async let histTask = try? bridge.gatewayAPI.fetchVoiceHistory(baseURL: settings.normalizedBaseURL, limit: 15)
+        async let ovTask = try? gatewayStore.api.fetchAIOverview(baseURL: settings.normalizedBaseURL)
+        async let histTask = try? gatewayStore.api.fetchVoiceHistory(baseURL: settings.normalizedBaseURL, limit: 15)
         if let ov = await ovTask {
             overview = ov
-            if selectedModel.isEmpty { selectedModel = ov.model ?? "" }
+            if chat.selectedModel.isEmpty { chat.selectedModel = ov.model ?? "" }
         }
-        if let hist = await histTask, messages.isEmpty {
+        if let hist = await histTask, chat.messages.isEmpty, !chat.didReset, !Task.isCancelled {
             var built: [AIChatBubble] = []
             for item in hist.reversed() {
                 if let u = item.user_text, !u.isEmpty {
@@ -361,7 +382,7 @@ struct AIView: View {
                     built.append(AIChatBubble(isUser: false, text: a, model: item.model, toolActions: item.tool_actions ?? []))
                 }
             }
-            messages = built
+            chat.messages = built
         }
         await loadAvailableModels()
     }
@@ -369,49 +390,73 @@ struct AIView: View {
     private func loadAvailableModels() async {
         guard !loadingModels else { return }
         loadingModels = true
-        if let mdls = try? await bridge.gatewayAPI.fetchAvailableAIModels(baseURL: settings.normalizedBaseURL), !mdls.isEmpty {
+        if let mdls = try? await gatewayStore.api.fetchAvailableAIModels(baseURL: settings.normalizedBaseURL), !mdls.isEmpty {
             availableModels = mdls
         }
         loadingModels = false
     }
 
-    private func sendMessage() async {
-        let q = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, !sending else { return }
-        inputText = ""
+    private func sendMessage(hostStatus: Bool = false) async {
+        let q = hostStatus ? "查看局域网主机状态" : inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !busy else { return }
+        chat.failedAction = nil
+        if !hostStatus { inputText = "" }
         toastTip = ""
-        messages.append(AIChatBubble(isUser: true, text: q, model: nil, toolActions: []))
+        chat.messages.append(AIChatBubble(isUser: true, text: q, model: nil, toolActions: []))
         sending = true
+        defer { sending = false }
+        let baseURL = settings.normalizedBaseURL, token = settings.deviceToken
         do {
-            let mdl = selectedModel.isEmpty ? nil : selectedModel
-            let res = try await bridge.gatewayAPI.askAIText(baseURL: settings.normalizedBaseURL, text: q, model: mdl)
-            let reply = (res.assistant_text?.isEmpty == false ? res.assistant_text : res.reply_text) ?? "(无回复)"
-            messages.append(AIChatBubble(isUser: false, text: reply, model: res.model, toolActions: res.tool_actions ?? []))
-            if autoPushToEPaper && bridge.isConnected {
-                pushReply(reply, pin: false)
+            let message: AIChatBubble
+            if hostStatus {
+                guard let snapshot = await gatewayStore.refreshSnapshot() else {
+                    throw GatewayError.unavailable(gatewayStore.snapshot.failure ?? "主机状态暂不可用")
+                }
+                message = AIChatBubble(isUser: false, text: hostStatusText(snapshot), model: nil, toolActions: [])
+            } else {
+                let mdl = chat.selectedModel.isEmpty ? nil : chat.selectedModel
+                let res = try await gatewayStore.api.askAIText(baseURL: baseURL, text: q, model: mdl)
+                let reply = (res.assistant_text?.isEmpty == false ? res.assistant_text : res.reply_text) ?? "(无回复)"
+                message = AIChatBubble(isUser: false, text: reply, model: res.model, toolActions: res.tool_actions ?? [])
             }
-            if let ov = try? await bridge.gatewayAPI.fetchAIOverview(baseURL: settings.normalizedBaseURL) {
-                overview = ov
+            guard baseURL == settings.normalizedBaseURL, token == settings.deviceToken else { return }
+            chat.messages.append(message)
+            if autoPushToEPaper && bridge.isConnected {
+                pushReply(message.text, pin: false)
+            }
+            if !hostStatus, let ov = try? await gatewayStore.api.fetchAIOverview(baseURL: baseURL) {
+                if baseURL == settings.normalizedBaseURL, token == settings.deviceToken { overview = ov }
             }
         } catch {
-            messages.append(AIChatBubble(isUser: false, text: "请求失败：\(error.localizedDescription)", model: nil, toolActions: []))
+            guard baseURL == settings.normalizedBaseURL, token == settings.deviceToken else { return }
+            chat.messages.append(AIChatBubble(isUser: false, text: "请求失败：\(error.localizedDescription)", model: nil, toolActions: []))
         }
-        sending = false
     }
 
-    private func resetConversation() async {
-        try? await bridge.gatewayAPI.resetAIConversation(baseURL: settings.normalizedBaseURL)
-        messages.removeAll()
-        toastTip = "已清空多轮上下文，开始新对话 ✓"
+    private func hostStatusText(_ snapshot: LANHostSnapshot) -> String {
+        let hosts = snapshot.displayHosts
+        if hosts.isEmpty { return "网关暂无主机采样。" }
+        let warning = snapshot.sourceWarning.map { [$0] } ?? []
+        return (warning + hosts.map { host in
+            let status = host.online && !host.alertKinds.isEmpty ? "在线 · 有告警" : host.statusText
+            return ([host.displayName + " · " + status] + host.readings + [host.sampleText])
+                .joined(separator: "\n")
+        }).joined(separator: "\n\n")
     }
-}
 
-private struct AIChatBubble: Identifiable {
-    let id = UUID()
-    let isUser: Bool
-    let text: String
-    let model: String?
-    let toolActions: [String]
+    private func perform(_ action: AIAction) async {
+        guard !busy, !speech.isRecording else { return }
+        toastTip = ""
+        let base = settings.normalizedBaseURL
+        let confirmed = await chat.perform(action) {
+            try await gatewayStore.api.performAIAction(action, baseURL: base)
+        }
+        guard confirmed, base == settings.normalizedBaseURL else { return }
+        switch action {
+        case .selectModel(let model): toastTip = "已切换模型：\(model) ✓"
+        case .reset: toastTip = "已清空多轮上下文，开始新对话 ✓"
+        }
+    }
 }
 
 private struct AIUsageSheetView: View {

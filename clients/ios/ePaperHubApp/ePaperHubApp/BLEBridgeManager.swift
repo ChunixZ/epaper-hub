@@ -25,6 +25,8 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         case statusRsp    = 0x25
         case cmdAck       = 0x26
         case remoteCmd    = 0x27
+        case getReading   = 0x28
+        case readingRsp   = 0x29
     }
 
     @Published var bluetoothStateText: String = "初始化中..."
@@ -33,11 +35,36 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     @Published var peripheralName: String = "未连接"
     @Published var rssi: Int = 0
     @Published var deviceStatus: DeviceStatusSnapshot?
+    @Published private(set) var lastStatusReceivedAt: Date?
     @Published var logs: [ProxyLogEntry] = []
-    @Published var lastAckMessage: String = ""
+    @Published private(set) var configStatus = NetworkConfigStatus()
 
+    @Published private(set) var resourceSync: ResourceSync?
+    @Published private(set) var readingPosition: ReadingPosition?
+    @Published private(set) var readingRequest: UInt16?
     @Published private(set) var remoteStatus = ""
-    private var lastTransfer: UInt16?
+    @Published private(set) var firmwareUpdate: FirmwareUpdate?
+    @Published private(set) var connectionMS: Int?
+    @Published private(set) var lastDisconnect: String?
+    @Published private(set) var reconnectStatus: String?
+    @Published private var connectionStart: ContinuousClock.Instant?
+    var isConnecting: Bool { connectionStart != nil }
+    var connectionTitle: String {
+        if isConnected { return "蓝牙已连接" }
+        if isConnecting { return "正在连接微雪" }
+        return isScanning ? "正在搜索微雪" : "蓝牙未连接"
+    }
+    private var lastDisconnectedID: UUID?
+    private var firmwareTimeout: Task<Void, Never>?
+
+    var currentDeviceID: UUID? { isConnected ? peripheral?.identifier : nil }
+    var currentUpdate: FirmwareUpdate? {
+        guard let update = firmwareUpdate else { return nil }
+        if let currentDeviceID { return currentDeviceID == update.deviceID ? update : nil }
+        return update.isPending || update.phase == .expired ? update : nil
+    }
+    private let photos = PhotoTransferQueue()
+    private var statusReply = StatusReply()
     private var pendingRemote: (id: UInt16, label: String, note: String, bytes: Int, start: ContinuousClock.Instant)?
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -45,7 +72,7 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     private var rxChar: CBCharacteristic?
 
     private let settings: AppSettingsStore
-    let gatewayAPI = GatewayAPI()
+    private let gatewayAPI: GatewayAPI
 
     private struct PendingRequest {
         var method: String = "GET"
@@ -57,7 +84,8 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     private var nextCmdId: UInt16 = 100
     private var writeContinuation: CheckedContinuation<Void, Never>?
 
-    init(settings: AppSettingsStore) {
+    init(settings: AppSettingsStore, api: GatewayAPI) {
+        self.gatewayAPI = api
         self.settings = settings
         super.init()
         Self.shared = self
@@ -71,10 +99,11 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         )
     }
 
-    func startScanning() {
+    func startScanning(manual: Bool = false) {
         guard central.state == .poweredOn else { return }
-        guard settings.backgroundBridgeEnabled else { return }
-        if isConnected { return }
+        guard manual || settings.backgroundBridgeEnabled else { return }
+        guard peripheral == nil, !isScanning else { return }
+        if lastDisconnectedID != nil { reconnectStatus = "正在搜索" }
         isScanning = true
         central.scanForPeripherals(
             withServices: [Self.serviceUUID],
@@ -85,19 +114,22 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     func stopScanning() {
         central.stopScan()
         isScanning = false
+        if lastDisconnectedID != nil { reconnectStatus = "已停止搜索" }
     }
 
     func disconnect() {
         if let p = peripheral {
             central.cancelPeripheralConnection(p)
         }
-        cleanupConnection()
+        cleanupConnection(reason: "主动断开")
     }
 
     func requestDeviceStatus() {
-        guard isConnected else { return }
+        guard let id = currentDeviceID else { return }
         let rid = allocCmdId()
-        sendFrame(type: .getStatus, reqId: rid, seq: 0, payload: Data())
+        if firmwareUpdate?.isPending == true { firmwareUpdate?.requestedStatus(from: id, requestID: rid) }
+        statusReply = StatusReply(requestID: rid)
+        sendFrame(type: .getStatus, reqId: rid, seq: 0, payload: Data([1]))
         peripheral?.readRSSI()
     }
 
@@ -110,76 +142,72 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         return false
     }
 
-    func pushPhoto(_ epdBytes: Data, setStandby: Bool) async -> Bool {
-        guard isConnected, let p = peripheral, rxChar != nil, p.canSendWriteWithoutResponse,
-              epdBytes.count == 5000 else { return false }
-        lastAckMessage = ""
+    func pushPhoto(setStandby: Bool, prepare: @escaping @MainActor () async throws -> Data) async -> PhotoResult {
+        guard isConnected, let p = peripheral, rxChar != nil else { return .disconnected }
         let rid = allocCmdId()
-        let meta = #"{"standby":\#(setStandby ? 1 : 0)}"#
-        lastTransfer = rid
+        return await photos.enqueue(id: rid) { [self] in
+            let bytes = try await prepare()
+            try Task.checkCancellation()
+            guard bytes.count == 5000 else { throw PhotoResult.invalidImage }
+            try await writePhoto(bytes, standby: setStandby, to: p, rid: rid)
+        }
+    }
+
+    private func writePhoto(_ epdBytes: Data, standby: Bool, to p: CBPeripheral, rid: UInt16) async throws {
+        guard await waitForWrite(p) else { throw PhotoResult.writeFailed }
+        let meta = #"{"standby":\#(standby ? 1 : 0)}"#
         sendFrame(type: .pushPhotoBeg, reqId: rid, seq: 0, payload: Data(meta.utf8))
 
         let chunkCap = maxPayloadSize()
         var offset = 0
         var seq: UInt16 = 0
         while offset < epdBytes.count {
-            guard await waitForWrite(p) else { return false }
+            guard await waitForWrite(p) else { throw PhotoResult.writeFailed }
             let end = min(offset + chunkCap, epdBytes.count)
             sendFrame(type: .pushPhotoDat, reqId: rid, seq: seq, payload: epdBytes[offset..<end])
             offset = end
             seq &+= 1
             if seq % 4 == 0 {
-                try? await Task.sleep(nanoseconds: 18_000_000)
+                try await Task.sleep(nanoseconds: 18_000_000)
             }
         }
-        guard await waitForWrite(p) else { return false }
+        guard await waitForWrite(p) else { throw PhotoResult.writeFailed }
         sendFrame(type: .pushPhotoEnd, reqId: rid, seq: seq, payload: Data())
-        return true
     }
 
     func pushWiFiConfig(ssid: String, password: String, gatewayURL: String, token: String, netMode: Int) -> Bool {
-        guard isConnected else { return false }
+        guard ssid.utf8.count <= 32, password.utf8.count <= 64, gatewayURL.utf8.count <= 95,
+              token.utf8.count <= 47, !ssid.isEmpty || password.isEmpty, (0...2).contains(netMode) else { return false }
         var obj: [String: Any] = ["act": "upsert", "nmod": netMode]
         if !ssid.isEmpty { obj["ssid"] = ssid }
         if !password.isEmpty { obj["pass"] = password }
         if !gatewayURL.isEmpty { obj["gw"] = gatewayURL }
         if !token.isEmpty { obj["tok"] = token }
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
-        let rid = allocCmdId()
-        guard let p = peripheral, p.canSendWriteWithoutResponse, rxChar != nil,
-              data.count <= min(359, maxPayloadSize()) else { return false }
-        lastAckMessage = ""
-        lastTransfer = rid
-        sendFrame(type: .pushCfg, reqId: rid, seq: 0, payload: data)
-        scheduleStatusRefresh()
-        return true
+        return sendConfig(obj)
     }
 
     func deleteWiFiProfile(ssid: String) -> Bool {
-        guard isConnected, !ssid.isEmpty else { return false }
-        let obj: [String: Any] = ["act": "delete", "ssid": ssid]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
-        let rid = allocCmdId()
-        guard let p = peripheral, p.canSendWriteWithoutResponse, rxChar != nil,
-              data.count <= min(359, maxPayloadSize()) else { return false }
-        lastAckMessage = ""
-        lastTransfer = rid
-        sendFrame(type: .pushCfg, reqId: rid, seq: 0, payload: data)
-        scheduleStatusRefresh()
-        return true
+        !ssid.isEmpty && sendConfig(["act": "delete", "ssid": ssid])
     }
 
     func prioritizeWiFiProfile(ssid: String) -> Bool {
-        guard isConnected, !ssid.isEmpty else { return false }
-        let obj: [String: Any] = ["act": "prioritize", "ssid": ssid]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
-        let rid = allocCmdId()
-        guard let p = peripheral, p.canSendWriteWithoutResponse, rxChar != nil,
+        !ssid.isEmpty && sendConfig(["act": "prioritize", "ssid": ssid])
+    }
+
+    private func sendConfig(_ obj: [String: Any]) -> Bool {
+        guard isConnected, !configStatus.pending,
+              let p = peripheral, p.canSendWriteWithoutResponse, rxChar != nil,
+              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]),
               data.count <= min(359, maxPayloadSize()) else { return false }
-        lastAckMessage = ""
-        lastTransfer = rid
+        let rid = allocCmdId()
+        guard configStatus.begin(rid) else { return false }
         sendFrame(type: .pushCfg, reqId: rid, seq: 0, payload: data)
-        scheduleStatusRefresh()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, self.configStatus.requestID == rid else { return }
+            self.configStatus.interrupt("回执超时")
+            self.requestDeviceStatus()
+        }
         return true
     }
 
@@ -214,11 +242,46 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     }
 
     func sendRemoteSync() -> Bool {
-        return sendRemotePayload(["cmd": "sync"], label: "REMOTE_SYNC", note: "触发墨水屏同步资源")
+        guard let id = currentDeviceID,
+              sendRemotePayload(["cmd": "sync"], label: "REMOTE_SYNC", note: "触发墨水屏同步资源") else { return false }
+        resourceSync = ResourceSync(gateway: settings.normalizedBaseURL, device: id, started: .now)
+        return true
     }
 
-    func sendRemoteOTA(version: String) -> Bool {
-        return sendRemotePayload(["cmd": "ota", "version": version], label: "REMOTE_OTA", note: "触发墨水屏无线升级")
+    func sendStatusSync() -> Bool {
+        sendRemotePayload(["cmd": "sync_status"], label: "SYNC_STATUS", note: "同步上报设置与设备状态")
+    }
+
+    func requestReadingPosition() {
+        readingPosition = nil
+        guard isConnected else { return }
+        let rid = allocCmdId()
+        readingRequest = rid
+        sendFrame(type: .getReading, reqId: rid, seq: 0, payload: Data())
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if self?.readingRequest == rid { self?.readingRequest = nil }
+        }
+    }
+
+    func sendRemoteOTA(version: String, deviceID: UUID) -> Bool {
+        guard currentDeviceID == deviceID, firmwareUpdate?.isPending != true,
+              let current = deviceStatus?.ver, current.hasPrefix("v"), version.hasPrefix("v"),
+              current.compare(version, options: .numeric) == .orderedAscending else {
+            remoteStatus = "设备或版本已变化，请重新检查更新"
+            return false
+        }
+        guard sendRemotePayload(["cmd": "ota", "version": version], label: "REMOTE_OTA", note: "微雪固件升级") else {
+            return false
+        }
+        firmwareUpdate = FirmwareUpdate(deviceID: deviceID, target: version, requestID: pendingRemote?.id)
+        remoteStatus = ""
+        firmwareTimeout?.cancel()
+        firmwareTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            self?.firmwareUpdate?.expire()
+        }
+        return true
     }
 
     private func sendRemotePayload(_ obj: [String: Any], label: String, note: String) -> Bool {
@@ -241,7 +304,7 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         pendingRemote = (rid, label, note, data.count, .now)
         remoteStatus = "\(note) · 已发送，等待设备确认"
         sendFrame(type: .remoteCmd, reqId: rid, seq: 0, payload: data)
-        let seconds = label == "REMOTE_SYNC" ? 120 : 15
+        let seconds = label == "REMOTE_SYNC" || label == "SYNC_STATUS" ? 120 : 15
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, self.pendingRemote?.id == rid else { return }
@@ -253,7 +316,17 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     private func finishRemote(_ message: String, status: Int) {
         guard let pending = pendingRemote else { return }
         pendingRemote = nil
-        remoteStatus = "\(pending.note) · \(message)"
+        if pending.label == "REMOTE_SYNC" {
+            resourceSync?.phase = status == 200 ? .applied : .failed(message)
+        }
+        if pending.label == "REMOTE_OTA" {
+            remoteStatus = ""
+            if status == 409 || (status == 408 && firmwareUpdate?.phase == .sent) {
+                firmwareUpdate?.fail(message)
+            }
+        } else {
+            remoteStatus = "\(pending.note) · \(message)"
+        }
         let elapsed = pending.start.duration(to: .now).components
         let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
         appendLog(method: "BLE", path: pending.label, status: status, ms: ms,
@@ -330,29 +403,59 @@ final class BLEBridgeManager: NSObject, ObservableObject {
             Task { await executeForwardedHTTP(reqId: reqId, req: req) }
 
         case .statusRsp:
-            if let snap = try? JSONDecoder().decode(DeviceStatusSnapshot.self, from: payload) {
+            let sequence = UInt16(data[4]) | (UInt16(data[5]) << 8)
+            if let snap = statusReply.receive(id: reqId, sequence: sequence, payload: payload) {
                 self.deviceStatus = snap
+                self.lastStatusReceivedAt = Date()
+                if let id = currentDeviceID, firmwareUpdate?.phase == .verifying {
+                    firmwareUpdate?.verify(snap.ver, from: id, requestID: reqId)
+                }
             }
+
+        case .readingRsp:
+            guard readingRequest == reqId else { return }
+            readingRequest = nil
+            readingPosition = ReadingPosition(payload)
 
         case .cmdAck:
             if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
                 let ok = (obj["ok"] as? Bool) ?? false
                 let cmd = (obj["cmd"] as? String) ?? ""
-                if pendingRemote?.id == reqId {
+                if cmd == "photo" {
+                    guard let accepted = obj["ok"] as? Bool,
+                          photos.acknowledge(id: reqId, ok: accepted) else { return }
+                } else if cmd == "ota" {
+                    guard let device = currentDeviceID, let phase = obj["phase"] as? String,
+                          ok == (phase != "failed"),
+                          firmwareUpdate?.receiveOTA(from: device, requestID: reqId, event: phase,
+                                                     percent: obj["pct"] as? Int, reason: obj["reason"] as? String) == true else { return }
+                    if pendingRemote?.id == reqId && pendingRemote?.label == "REMOTE_OTA" {
+                        finishRemote(firmwareUpdate?.message ?? "固件更新", status: ok ? 202 : 409)
+                    }
+                    if !ok { firmwareTimeout?.cancel() }
+                    if phase == "progress" { return }
+                } else if pendingRemote?.id == reqId {
                     let phase = obj["phase"] as? String
                     if !ok || phase == "failed" || phase == "rejected" {
                         finishRemote(phase == "rejected" ? "设备拒绝了指令" : "设备执行失败", status: 409)
+                    } else if pendingRemote?.label == "REMOTE_OTA" {
+                        let checking = phase == "checking" || phase == "applied"
+                        firmwareUpdate?.acknowledge(checking: checking)
+                        if checking { finishRemote("等待重启后核对版本", status: 202) }
                     } else if phase == "applied" {
                         finishRemote("设备已执行", status: 200)
                         requestDeviceStatus()
-                    } else if phase == "checking" {
-                        finishRemote("正在检查更新，请在重启后核对上报版本", status: 202)
                     } else {
+                        if pendingRemote?.label == "REMOTE_SYNC" { resourceSync?.phase = .received }
                         remoteStatus = "\(pendingRemote?.note ?? "") · 设备已收到，执行结果未确认"
                     }
-                } else if lastTransfer == reqId && (cmd == "cfg" || cmd == "photo") {
-                    let item = cmd == "cfg" ? "网络配置" : "图片"
-                    lastAckMessage = ok ? "设备已收到\(item)" : "设备未能接收\(item)"
+                } else if cmd == "cfg" {
+                    let phase = obj["phase"] as? String
+                    guard configStatus.receive(reqId, ok: ok, phase: phase) else { return }
+                    if configStatus.pending { return }
+                    if phase == nil { scheduleStatusRefresh() } else { requestDeviceStatus() }
+                } else {
+                    return
                 }
                 let gen = UIImpactFeedbackGenerator(style: ok ? .light : .heavy)
                 gen.impactOccurred()
@@ -419,11 +522,61 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         if logs.count > 60 { logs.removeLast(logs.count - 60) }
     }
 
-    private func cleanupConnection() {
+    private func beginSetup(_ device: CBPeripheral) {
+        peripheral = device
+        peripheralName = device.name ?? "ePaperHub"
+        device.delegate = self
+        let start = ContinuousClock.now
+        connectionStart = start
+        if lastDisconnectedID != nil { reconnectStatus = "正在连接" }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard let self, self.connectionStart == start else { return }
+            self.abortSetup("蓝牙连接或服务发现超时")
+        }
+    }
+
+    private func abortSetup(_ reason: String) {
+        if let peripheral { central.cancelPeripheralConnection(peripheral) }
+        cleanupConnection(reason: reason)
+    }
+
+    private func finishSetup(_ device: CBPeripheral, tx: CBCharacteristic) async {
+        guard let start = connectionStart else { return }
+        let duration = start.duration(to: .now).components
+        connectionMS = Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000)
+        connectionStart = nil
+        if let previous = lastDisconnectedID {
+            reconnectStatus = previous == device.identifier ? "原设备已重连" : "已连接其他设备"
+        }
+        configStatus = NetworkConfigStatus()
+        isConnected = true
+        // During boot the peripheral may initially return an empty status object.
+        for delay in [200, 1000, 3000] {
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard device === peripheral, tx === txChar, isConnected else { return }
+            let phase = currentUpdate?.phase
+            if deviceStatus?.ver?.isEmpty == false && phase != .waitingForReconnect && phase != .verifying { break }
+            requestDeviceStatus()
+        }
+    }
+
+    private func cleanupConnection(reason: String) {
+        if let id = peripheral?.identifier {
+            firmwareUpdate?.disconnected(id)
+            lastDisconnectedID = id
+            lastDisconnect = Date().formatted(date: .omitted, time: .standard) + " · " + reason
+            reconnectStatus = "未连接"
+        }
+        connectionStart = nil
+        if central.state != .poweredOn { isScanning = false }
         finishRemote("蓝牙已断开，执行结果未确认", status: 499)
+        photos.disconnect()
+        statusReply = StatusReply()
         deviceStatus = nil
-        lastTransfer = nil
-        lastAckMessage = ""
+        readingPosition = nil
+        readingRequest = nil
+        configStatus.interrupt("蓝牙已断开")
         isConnected = false
         txChar = nil
         rxChar = nil
@@ -450,7 +603,7 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
                 if settings.backgroundBridgeEnabled { startScanning() }
             case .poweredOff:
                 bluetoothStateText = "蓝牙未开启"
-                cleanupConnection()
+                cleanupConnection(reason: "系统蓝牙关闭")
             case .unauthorized:
                 bluetoothStateText = "缺少蓝牙权限"
             case .unsupported:
@@ -465,8 +618,9 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
         if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
            let first = peripherals.first {
             Task { @MainActor in
-                self.peripheral = first
-                first.delegate = self
+                guard self.peripheral == nil, first.state == .connected || first.state == .connecting else { return }
+                if self.isScanning { self.stopScanning() }
+                self.beginSetup(first)
                 if first.state == .connected {
                     first.discoverServices([Self.serviceUUID])
                 }
@@ -476,17 +630,17 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         Task { @MainActor in
+            guard self.isScanning, self.peripheral == nil else { return }
             self.stopScanning()
-            self.peripheral = peripheral
-            self.peripheralName = peripheral.name ?? "ePaperHub"
+            self.beginSetup(peripheral)
             self.rssi = RSSI.intValue
-            peripheral.delegate = self
             central.connect(peripheral, options: nil)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            guard peripheral === self.peripheral else { return }
             self.peripheralName = peripheral.name ?? "ePaperHub"
             peripheral.discoverServices([Self.serviceUUID])
             peripheral.readRSSI()
@@ -495,13 +649,15 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
-            self.cleanupConnection()
+            guard peripheral === self.peripheral else { return }
+            self.cleanupConnection(reason: error?.localizedDescription ?? "连接失败")
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
-            self.cleanupConnection()
+            guard peripheral === self.peripheral else { return }
+            self.cleanupConnection(reason: error?.localizedDescription ?? "设备断开连接")
         }
     }
 }
@@ -509,41 +665,54 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
 extension BLEBridgeManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         Task { @MainActor in
-            if error == nil { self.rssi = RSSI.intValue }
+            if peripheral === self.peripheral, error == nil { self.rssi = RSSI.intValue }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let svcs = peripheral.services else { return }
         Task { @MainActor in
             guard peripheral === self.peripheral else { return }
-            for svc in svcs where svc.uuid == Self.serviceUUID {
-                peripheral.discoverCharacteristics([Self.txCharUUID, Self.rxCharUUID], for: svc)
+            guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+                self.abortSetup(error?.localizedDescription ?? "未找到微雪蓝牙服务")
+                return
             }
+            peripheral.discoverCharacteristics([Self.txCharUUID, Self.rxCharUUID], for: service)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
         Task { @MainActor in
-            for ch in chars {
-                if ch.uuid == Self.txCharUUID {
-                    self.txChar = ch
-                    peripheral.setNotifyValue(true, for: ch)
-                } else if ch.uuid == Self.rxCharUUID {
-                    self.rxChar = ch
-                }
+            guard peripheral === self.peripheral, service.uuid == Self.serviceUUID else { return }
+            guard error == nil, let chars = service.characteristics,
+                  let tx = chars.first(where: { $0.uuid == Self.txCharUUID }),
+                  let rx = chars.first(where: { $0.uuid == Self.rxCharUUID }) else {
+                self.abortSetup(error?.localizedDescription ?? "微雪蓝牙收发通道不完整")
+                return
             }
-            if self.txChar != nil && self.rxChar != nil {
-                self.isConnected = true
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                self.requestDeviceStatus()
+            self.txChar = tx
+            self.rxChar = rx
+            if tx.isNotifying {
+                await self.finishSetup(peripheral, tx: tx)
+            } else {
+                peripheral.setNotifyValue(true, for: tx)
             }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        Task { @MainActor in
+            guard peripheral === self.peripheral, characteristic === self.txChar else { return }
+            guard error == nil, characteristic.isNotifying, self.rxChar != nil else {
+                self.abortSetup(error?.localizedDescription ?? "蓝牙通知未就绪")
+                return
+            }
+            await self.finishSetup(peripheral, tx: characteristic)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
+            guard peripheral === self.peripheral, characteristic === self.rxChar else { return }
             if let cont = self.writeContinuation {
                 self.writeContinuation = nil
                 cont.resume()
