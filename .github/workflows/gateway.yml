@@ -26,5 +26,17 @@ jobs:
       - run: pip install -r requirements.txt pyserial
       - run: python ../tools/test_x4_usb.py
       - run: PYTHONPATH=. python tests/widget.py
+      - run: PYTHONPATH=. python tests/media_sync.py
+      - run: PYTHONPATH=. python tests/x4_cards.py
+      - run: PYTHONPATH=. python tests/x4_study.py
+      - run: PYTHONPATH=. python tests/security_and_store.py
       - run: PYTHONPATH=. python tests/compact.py && python tests/smoke.py
+      - run: sh ../clients/waveshare-154/tests/host.sh
+      - run: c++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined -I../clients/xteink-x4/src ../clients/xteink-x4/tests/push_frame.cpp -o /tmp/push_frame && /tmp/push_frame
       - run: docker build -t epaper-hub:test .
+
+  ios-tests:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash clients/ios/tests/run.sh
