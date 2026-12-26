@@ -1110,12 +1110,12 @@ static void handle_voice_ptt(uint8_t bat_pct, const rtc_datetime_t *dt, bool tap
 
 static long book_load_pos(const char *book_id) {
     char p[128];
-    snprintf(p, sizeof(p), "/sdcard/books/%s/pos.txt", book_id);
+    snprintf(p, sizeof(p), "/sdcard/books/%.63s/pos.txt", book_id);
     FILE *f = fopen(p, "r");
     if (!f) {
         // A power loss during a FAT replacement may leave only the backup.
         char backup[140];
-        snprintf(backup, sizeof(backup), "%s.bak", p);
+        snprintf(backup, sizeof(backup), "/sdcard/books/%.63s/pos.txt.bak", book_id);
         f = fopen(backup, "r");
         if (!f) return 0;
     }
@@ -1129,7 +1129,7 @@ static int book_read_progress_pct(const char *book_id) {
     long pos = book_load_pos(book_id);
     if (pos <= 0) return 0;
     char p[140];
-    snprintf(p, sizeof(p), "/sdcard/books/%s/content.txt", book_id);
+    snprintf(p, sizeof(p), "/sdcard/books/%.63s/content.txt", book_id);
     struct stat st;
     if (stat(p, &st) != 0 || st.st_size <= 0) return 0;
     int pct = (int)((pos * 100LL) / (long long)st.st_size);
@@ -1140,7 +1140,7 @@ static int book_read_progress_pct(const char *book_id) {
 
 static bool book_save_pos(const char *book_id, long pos) {
     char p[128];
-    snprintf(p, sizeof(p), "/sdcard/books/%s/pos.txt", book_id);
+    snprintf(p, sizeof(p), "/sdcard/books/%.63s/pos.txt", book_id);
     char value[32];
     int n = snprintf(value, sizeof(value), "%ld\n", pos);
     if (asset_write(p, value, n)) return true;
@@ -1178,7 +1178,7 @@ static long book_prev_utf8_offset(const char *book_id, long cur_pos) {
     long target = (cur_pos > approx) ? (cur_pos - approx) : 0;
     if (target == 0) return 0;
     char path[160];
-    snprintf(path, sizeof(path), "/sdcard/books/%s/content.txt", book_id);
+    snprintf(path, sizeof(path), "/sdcard/books/%.63s/content.txt", book_id);
     FILE *f = fopen(path, "rb");
     if (!f) return target;
     fseek(f, target, SEEK_SET);
@@ -1191,7 +1191,7 @@ static long book_prev_utf8_offset(const char *book_id, long cur_pos) {
 
 static void book_read_title(const char *book_id, char *out, size_t out_len) {
     char p[140];
-    snprintf(p, sizeof(p), "/sdcard/books/%s/meta.json", book_id);
+    snprintf(p, sizeof(p), "/sdcard/books/%.63s/meta.json", book_id);
     FILE *f = fopen(p, "rb");
     if (f) {
         char mb[512];

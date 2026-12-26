@@ -20,5 +20,7 @@
   {"version": "v0.9.23", "model": "waveshare-154"},
   {"version": "v0.9.24", "model": "waveshare-154"},
   {"version": "v0.9.25", "model": "waveshare-154"},
-  {"version": "v0.9.26", "model": "waveshare-154"}
+  {"version": "v0.9.26", "model": "waveshare-154"},
+  {"version": "v0.9.27", "model": "waveshare-154"},
+  {"version": "v0.9.28", "model": "xteink-x4", "release": 18}
 ]
