@@ -151,8 +151,8 @@ bool drawWallpaper(GfxRenderer& renderer) {
   return ready;
 }
 
-bool Cards::load(Section kind, bool fresh) {
-  if (kind == Section::Words && !fresh) reviews.restore();
+bool Cards::load(Section kind, bool fresh, const std::string& reviewScope) {
+  if (kind == Section::Words && !fresh) reviews.restore(reviewScope);
   const auto target = path(kind);
   HalFile file;
   Pack next;
@@ -229,7 +229,7 @@ bool Cards::upload(const Config& config, bool& stale) {
   if (!open(http, config, "reviews")) return false;
   http.addHeader("Content-Type", "application/json");
   const int code = http.POST(reviews.payload());
-  if (code == 401) status = "请检查设备令牌";
+  if (code == 401 || code == 403) status = "请检查设备令牌";
   if (code == 409) status = "请核对网关与设备";
   if (code != 200 || !http.responseComplete()) return false;
   stale = http.getString() == "X4R1 stale";
@@ -239,10 +239,12 @@ bool Cards::upload(const Config& config, bool& stale) {
 void Cards::sync(Section kind, const Config& config, uint32_t offset) {
   disarm();
   const bool study = kind == Section::Words;
+  const auto scope = configScope(config);
+  if (study && reviews.scope != scope) reviews.restore(scope);
   bool stale = false;
   if (study && !reviews.healthy) {
-    status = "学习记录损坏";
-    return;
+    // Recover corrupted offline review slots so vocabulary sync is never permanently deadlocked.
+    reviews.reset();
   }
   // Once a grade changes scheduling, offsets in the old ordering are invalid.
   const bool pending = study && reviews.count();
@@ -271,14 +273,21 @@ void Cards::sync(Section kind, const Config& config, uint32_t offset) {
   }, [start, album] { return millis() - start >= (album ? 90000u : 25000u); });
   file.close();
   if (code == 200 && http.responseComplete() && !http.callbackAborted()) {
-    if (load(kind, true)) {
-      // Keep the log across failed downloads. Replay is idempotent on the gateway.
-      if (pending && !reviews.save("")) status = "请检查存储卡";
-      else if (stale) status = "已跳过旧记录";
+    // Clear uploaded reviews before swapping in the new lesson so a power drop never
+    // binds old grades to the newly downloaded batch (re-fetching is always safe).
+    if (pending && !reviews.save("")) {
+      Storage.remove(temp);
+      status = "请检查存储卡";
+      return;
+    }
+    if (load(kind, true, scope)) {
+      if (stale) status = "已跳过旧记录";
       return;
     }
   } else {
-    status = code == 401 ? "请检查设备令牌" : code == 409 ? "米家未登录" : "同步失败";
+    status = (code == 401 || code == 403) ? "请检查设备令牌"
+           : (code == 409 && kind == Section::Mijia) ? "米家未登录"
+           : "同步失败";
   }
   Storage.remove(temp);
 }

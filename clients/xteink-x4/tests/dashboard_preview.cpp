@@ -52,7 +52,8 @@ void preview(const char* filename, const DashboardView& view, bool landscape = f
 }
 
 int main() {
-  setenv("TZ", "UTC-8", 1);
+  // Run under UTC0 (matching ESP32 default) to verify dashboard times use gatewayDate() UTC+8.
+  setenv("TZ", "UTC0", 1);
   tzset();
   assert(dashboardRows(760) == 7 && dashboardRows(480) == 4);
   auto leapDay = gatewayDate(1709164800);  // 2024-02-29

@@ -5,15 +5,18 @@
 
 namespace epaper_hub {
 namespace {
-constexpr const char* slots[] = {"/.crosspoint/epaper-hub-reviews-0.dat", "/.crosspoint/epaper-hub-reviews-1.dat"};
+std::string slotPath(const std::string& scope, unsigned slot) {
+  if (scope.empty()) return std::string("/.crosspoint/epaper-hub-reviews-") + (slot ? "1.dat" : "0.dat");
+  return "/.crosspoint/epaper-hub-reviews-" + scope + (slot ? "-1.dat" : "-0.dat");
+}
 
 bool digest(const std::string& data, uint8_t* out) {
   return mbedtls_sha256(reinterpret_cast<const uint8_t*>(data.data()), data.size(), out, 0) == 0;
 }
 
-bool readLog(unsigned slot, Reviews& log) {
+bool readLog(const std::string& path, unsigned slot, Reviews& log) {
   HalFile file;
-  if (!Storage.openFileForRead("HUB", slots[slot], file)) return false;
+  if (!Storage.openFileForRead("HUB", path.c_str(), file)) return false;
   const size_t length = file.size();
   if (length < 36 || length > 36 + Reviews::limit * Reviews::record) return false;
   std::string data(length - 32, 0);
@@ -26,33 +29,50 @@ bool readLog(unsigned slot, Reviews& log) {
 }
 }  // namespace
 
-bool Reviews::restore() {
+bool Reviews::restore(const std::string& scopeTag) {
   *this = {};
+  scope = scopeTag;
   bool found = false;
   for (unsigned i = 0; i < 2; ++i) {
-    if (!Storage.exists(slots[i])) continue;
+    const auto p = slotPath(scope, i);
+    if (!Storage.exists(p.c_str())) continue;
     found = true;
     Reviews candidate;
-    if (readLog(i, candidate) && candidate.generation > generation) *this = candidate;
+    candidate.scope = scope;
+    if (readLog(p, i, candidate) && candidate.generation > generation) *this = candidate;
   }
   healthy = !found || generation != 0;
   return healthy;
 }
 
 bool Reviews::save(const std::string& next) {
-  if (!healthy || generation == UINT32_MAX) return false;
+  if (!healthy || generation == UINT32_MAX || !validEntries(next)) return false;
+  if (!Storage.ensureDirectoryExists("/.crosspoint")) return false;
   const uint32_t serial = generation + 1;
   const unsigned slot = serial % 2;
+  const auto target = slotPath(scope, slot);
   const std::string data = std::string(reinterpret_cast<const char*>(&serial), 4) + next;
   uint8_t sha[32];
   HalFile file;
-  if (!digest(data, sha) || !Storage.openFileForWrite("HUB", slots[slot], file) ||
+  if (!digest(data, sha) || !Storage.openFileForWrite("HUB", target.c_str(), file) ||
       file.write(reinterpret_cast<const uint8_t*>(data.data()), data.size()) != data.size() ||
       file.write(sha, 32) != 32) return false;
   file.close();
   Reviews check;
-  if (!readLog(slot, check) || check.generation != serial || check.entries != next) return false;
+  check.scope = scope;
+  if (!readLog(target, slot, check) || check.generation != serial || check.entries != next) return false;
   *this = check;
+  return true;
+}
+
+bool Reviews::reset() {
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto p = slotPath(scope, i);
+    if (Storage.exists(p.c_str())) Storage.remove(p.c_str());
+  }
+  entries.clear();
+  generation = 0;
+  healthy = true;
   return true;
 }
 }  // namespace epaper_hub

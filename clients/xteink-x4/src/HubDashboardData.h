@@ -55,6 +55,8 @@ struct Snapshot {
 enum class FetchResult { Success, Uncached, ConnectionError, Unauthorized, InvalidData, StorageError };
 
 Config loadConfig();
+std::string configScope(const Config& config);
+bool syncCacheScope(const Config& config);
 bool gatewayDetached();
 bool changeGatewayLink(bool reconnect);
 bool assignDeviceId();

@@ -57,7 +57,7 @@ struct Cards {
     action = 0;
     ticket[0] = 0;
   }
-  bool load(Section kind, bool fresh = false);
+  bool load(Section kind, bool fresh = false, const std::string& reviewScope = "");
   bool readPage(Section kind, uint8_t page);
   void sync(Section kind, const Config& config, uint32_t offset);
   void command(const Config& config);

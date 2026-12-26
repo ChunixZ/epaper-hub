@@ -18,8 +18,8 @@ class HubPush {
   void retry();
   WiFiClient socket;
   PushFrame frame;
-  uint32_t lastRead = 0, nextTry = 0;
-  bool active = false;
+  uint32_t lastRead = 0, nextTry = 0, backoffMs = 15000;
+  bool active = false, halted = false;
   uint8_t buffer[768];
   int pos = 0, length = 0;
 };

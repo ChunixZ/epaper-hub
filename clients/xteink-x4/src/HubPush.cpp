@@ -10,14 +10,19 @@ namespace epaper_hub {
 void HubPush::stop() {
   socket.stop();
   active = false;
+  halted = false;
   nextTry = 0;
+  backoffMs = 15000;
   pos = length = 0;
   frame = {};
 }
 
 void HubPush::retry() {
+  const uint32_t delay = backoffMs;
+  const uint32_t nextBackoff = delay < 300000u ? (delay * 2u > 300000u ? 300000u : delay * 2u) : 300000u;
   stop();
-  nextTry = millis() + 15000;
+  backoffMs = nextBackoff;
+  nextTry = millis() + delay;
 }
 
 bool HubPush::open(const Config& config) {
@@ -45,6 +50,7 @@ bool HubPush::open(const Config& config) {
 }
 
 bool HubPush::poll(const Config& config) {
+  if (halted) return false;
   if (!active) {
     if (nextTry && static_cast<int32_t>(millis() - nextTry) < 0) return false;
     active = open(config);
@@ -64,9 +70,18 @@ bool HubPush::poll(const Config& config) {
   }
   while (pos < length) {
     const auto result = frame.feed(buffer[pos++]);
-    if (result == PushFrame::Result::Complete) return true;
+    if (result == PushFrame::Result::Complete) {
+      backoffMs = 15000;
+      return true;
+    }
     if (result == PushFrame::Result::Error) {
-      retry();
+      const int code = frame.statusCode;
+      if (code == 401 || code == 403 || code == 404) {
+        stop();
+        halted = true;
+      } else {
+        retry();
+      }
       return false;
     }
   }

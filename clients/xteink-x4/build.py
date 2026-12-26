@@ -38,42 +38,51 @@ def prepare_checkout(checkout):
     actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
     if actual != REVISION:
         raise SystemExit(f"{checkout} is at {actual}, expected {REVISION}.")
+    git(checkout, "reset", "--hard", REVISION)
+    git(checkout, "clean", "-fd", "src/")
     git(checkout, "submodule", "update", "--init", "--recursive", "--depth", "1")
 
 
 def integrate(checkout, release, display):
-    # Only files belonging to the integration patch are regenerated from the
-    # pinned checkout. The firmware and its submodules stay under build/.
-    paths = [
-        line.removeprefix("--- a/")
-        for patch in PATCHES
-        for line in patch.read_text().splitlines()
-        if line.startswith("--- a/")
-    ]
-    git(checkout, "restore", "--source", REVISION, "--worktree", "--", *paths)
+    # Reset tracked/untracked files under src/ so deleted Hub* sources or removed
+    # patches never linger across builds.
     git(checkout, "apply", "--check", *(str(patch) for patch in PATCHES))
     git(checkout, "apply", *(str(patch) for patch in PATCHES))
     target = checkout / "src/activities/home"
-    for source in (CLIENT_DIR / "src").iterdir():
-        shutil.copy2(source, target / source.name)
+    for stale in target.glob("Hub*"):
+        if stale.is_file():
+            stale.unlink()
+    for source in sorted((CLIENT_DIR / "src").iterdir()):
+        if source.is_file() and source.suffix in (".h", ".cpp"):
+            shutil.copy2(source, target / source.name)
     # Pin the file names and CRCs in flash, even when downloading over LAN HTTP.
-    catalog = json.loads((CLIENT_DIR.parents[1] / "gateway/internal/hub/x4fonts.json").read_text())
+    catalog = json.loads((CLIENT_DIR.parents[1] / "gateway/internal/hub/x4fonts.json").read_text(encoding="utf-8"))
     catalog.pop("baseUrl")
     for family in catalog["families"]:
         for file in family["files"]:
             file.pop("sha256")
     (target / "HubFontCatalog.h").write_text(
         '#pragma once\ninline constexpr char hubFontCatalog[] = R"hub('
-        + json.dumps(catalog, separators=(",", ":")) + ')hub";\n'
+        + json.dumps(catalog, separators=(",", ":")) + ')hub";\n',
+        encoding="utf-8",
     )
-    pem = (CLIENT_DIR / "ota-public-key.pem").read_text().splitlines()
-    key = base64.b64decode("".join(pem[1:-1]), validate=True)
+    pub_pem = (CLIENT_DIR / "ota-public-key.pem").read_text(encoding="utf-8")
+    gw_pem = (CLIENT_DIR.parents[1] / "gateway/internal/hub/x4.pem").read_text(encoding="utf-8")
+    if pub_pem.strip() != gw_pem.strip():
+        raise SystemExit("clients/xteink-x4/ota-public-key.pem does not match gateway/internal/hub/x4.pem")
+    pem_body = [
+        line.strip()
+        for line in pub_pem.splitlines()
+        if line.strip() and not line.strip().startswith("-----")
+    ]
+    key = base64.b64decode("".join(pem_body), validate=True)
     (target / "HubOtaBuild.h").write_text(
         "#pragma once\n"
         f'#define HUB_FW_VERSION "{display}"\n'
         f"#define HUB_OTA_RELEASE {release}\n"
         f'#define HUB_OTA_RELEASE_TEXT "{release}"\n'
-        "inline constexpr unsigned char HUB_OTA_PUBLIC_KEY[] = {" + ", ".join(hex(byte) for byte in key) + "};\n"
+        "inline constexpr unsigned char HUB_OTA_PUBLIC_KEY[] = {" + ", ".join(hex(byte) for byte in key) + "};\n",
+        encoding="utf-8",
     )
 
 
@@ -92,9 +101,11 @@ def configure_toolchain(checkout):
     if installed.returncode or installed.stdout.strip() != PIO_CORE:
         # CrossPoint's custom SDK build invokes this second PlatformIO. The
         # pinned platform and newer cores otherwise replace each other's SCons.
-        subprocess.run(
-            [str(scripts / f"uv{suffix}"), "pip", "install", "--python", str(nested_python), PIO_CORE], check=True,
-        )
+        uv_bin = scripts / f"uv{suffix}"
+        if uv_bin.is_file():
+            subprocess.run([str(uv_bin), "pip", "install", "--python", str(nested_python), PIO_CORE], check=True)
+        else:
+            subprocess.run([str(nested_python), "-m", "pip", "install", PIO_CORE], check=True)
 
 
 def main():

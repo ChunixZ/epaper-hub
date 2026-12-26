@@ -12,8 +12,23 @@ import time
 
 TIOCM_DTR = 0x002
 TIOCM_RTS = 0x004
-TIOCMGET = 0x4004746A  # macOS
-TIOCMSET = 0x8004746D  # macOS
+TIOCMGET = 0x4004746A if sys.platform == "darwin" else 0x5415
+TIOCMSET = 0x8004746D if sys.platform == "darwin" else 0x5418
+ESP32S3_CHIP_MAGIC = 0x00000009
+MAX_SLIP_PACKET = 16384
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        try:
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write to serial port")
+            written += n
+        except BlockingIOError:
+            select.select([], [fd], [], 0.1)
 
 
 def open_serial(port: str) -> int:
@@ -76,7 +91,7 @@ def slip_encode(pkt: bytes) -> bytes:
 
 def send_cmd(fd: int, op: int, data: bytes = b"", chk: int = 0, timeout: float = 1.0):
     pkt = struct.pack("<BBHI", 0x00, op, len(data), chk) + data
-    os.write(fd, slip_encode(pkt))
+    _write_all(fd, slip_encode(pkt))
     buf = bytearray()
     end = time.time() + timeout
     in_pkt = False
@@ -85,7 +100,12 @@ def send_cmd(fd: int, op: int, data: bytes = b"", chk: int = 0, timeout: float =
         r, _, _ = select.select([fd], [], [], 0.05)
         if not r:
             continue
-        chunk = os.read(fd, 4096)
+        try:
+            chunk = os.read(fd, 4096)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            break
         for b in chunk:
             if b == 0xC0:
                 if in_pkt and len(buf) >= 8:
@@ -96,8 +116,19 @@ def send_cmd(fd: int, op: int, data: bytes = b"", chk: int = 0, timeout: float =
                 in_pkt = True
                 esc = False
             elif in_pkt:
+                if len(buf) >= MAX_SLIP_PACKET:
+                    buf.clear()
+                    in_pkt = False
+                    esc = False
+                    continue
                 if esc:
-                    buf.append(0xC0 if b == 0xDC else 0xDB)
+                    if b == 0xDC:
+                        buf.append(0xC0)
+                    elif b == 0xDD:
+                        buf.append(0xDB)
+                    else:
+                        buf.clear()
+                        in_pkt = False
                     esc = False
                 elif b == 0xDB:
                     esc = True
@@ -142,12 +173,18 @@ def cmd_info(port: str) -> None:
 
         def read_reg(addr: int) -> int:
             val, _ = send_cmd(fd, 0x0A, struct.pack("<I", addr), timeout=0.5)
+            if val is None:
+                raise TimeoutError(f"Timed out reading register 0x{addr:08x}")
             return val
 
         def write_reg(addr: int, val: int, mask: int = 0xFFFFFFFF, delay_us: int = 0):
             return send_cmd(fd, 0x09, struct.pack("<IIII", addr, val, mask, delay_us), timeout=0.5)
 
         magic = read_reg(0x40001000)
+        if magic != ESP32S3_CHIP_MAGIC:
+            raise RuntimeError(
+                f"Refusing to probe non-ESP32-S3 chip (CHIP_MAGIC=0x{magic:08x}, expected 0x{ESP32S3_CHIP_MAGIC:08x})"
+            )
         wr_dis = read_reg(0x6000702C)
         r0 = read_reg(0x60007030)
         r1 = read_reg(0x60007034)
@@ -203,12 +240,14 @@ def cmd_info(port: str) -> None:
                 time.sleep(0.005)
             return read_reg(spi_base + 0x58)
 
-        jedec = spi_read(0x9F, 3)
-        sr1 = spi_read(0x05, 1) & 0xFF
-        sr2 = spi_read(0x35, 1) & 0xFF
-        write_reg(spi_base + 0x18, old_user)
-        write_reg(spi_base + 0x1C, old_user1)
-        write_reg(spi_base + 0x20, old_user2)
+        try:
+            jedec = spi_read(0x9F, 3)
+            sr1 = spi_read(0x05, 1) & 0xFF
+            sr2 = spi_read(0x35, 1) & 0xFF
+        finally:
+            write_reg(spi_base + 0x18, old_user)
+            write_reg(spi_base + 0x1C, old_user1)
+            write_reg(spi_base + 0x20, old_user2)
 
         mfg, mem_type, cap_code = jedec & 0xFF, (jedec >> 8) & 0xFF, (jedec >> 16) & 0xFF
         size_mb = (1 << cap_code) // (1024 * 1024) if 0x14 <= cap_code <= 0x20 else 0
@@ -228,10 +267,10 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_info = sub.add_parser("info", help="Read chip eFuse, SPI Flash JEDEC ID, and 4MB Flash MD5")
-    p_info.add_argument("--port", default="/dev/cu.usbmodem101")
+    p_info.add_argument("--port", required=True, help="Explicit ESP32-S3 serial port path")
 
     p_log = sub.add_parser("bootlog", help="Reset board and capture serial boot log")
-    p_log.add_argument("--port", default="/dev/cu.usbmodem101")
+    p_log.add_argument("--port", required=True, help="Explicit ESP32-S3 serial port path")
     p_log.add_argument("--duration", type=float, default=12.0)
 
     args = parser.parse_args()

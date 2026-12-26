@@ -1,4 +1,5 @@
 #include "HubInk.h"
+#include "HubCalendar.h"
 
 #include <ctime>
 
@@ -25,10 +26,9 @@ void header(Ink& ink, int right, const DashboardView& view) {
 void overview(Ink& ink, int right, bool tall, const DashboardView& view) {
   const auto& s = view.snapshot;
   const int mid = (right + margin) / 2;
-  const time_t ts = s.timestamp;
-  tm local{};
+  const tm local = gatewayDate(s.timestamp);
   char date[12] = "--/--", clock[12] = "--:--";
-  if (localtime_r(&ts, &local)) {
+  if (s.timestamp) {
     strftime(date, sizeof(date), "%m/%d", &local);
     strftime(clock, sizeof(clock), "%H:%M", &local);
   }
@@ -79,10 +79,9 @@ void hostDetails(Ink& ink, int right, int height, const DashboardView& view) {
   const auto& host = s.hosts[index];
   const bool tall = height >= 600;
   const int width = right - margin;
-  const time_t ts = s.timestamp;
-  tm local{};
+  const tm local = gatewayDate(s.timestamp);
   char stamp[24] = "--/-- --:--";
-  if (localtime_r(&ts, &local)) strftime(stamp, sizeof(stamp), "%m/%d %H:%M", &local);
+  if (s.timestamp) strftime(stamp, sizeof(stamp), "%m/%d %H:%M", &local);
   ink.text(margin, 73, width - 208, "主机详情  " + std::to_string(index + 1) + "/" + std::to_string(s.hostCount));
   ink.text(right - 208, 73, 208, std::string(view.cached ? "缓存 " : "快照 ") + stamp, body, Align::Right);
 

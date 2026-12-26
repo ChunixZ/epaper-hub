@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <esp_random.h>
 #include <mbedtls/base64.h>
+#include <mbedtls/sha256.h>
 #include <ArduinoJson.h>
 #include <Logging.h>
 #include <HalStorage.h>
@@ -13,15 +14,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace epaper_hub {
 namespace {
 constexpr const char* CONFIG_PATH = "/epaper-hub.json";
 constexpr const char* CACHE_PATHS[] = {"/.crosspoint/epaper-hub-0.json", "/.crosspoint/epaper-hub-1.json"};
+constexpr const char* SCOPE_PATH = "/.crosspoint/epaper-hub.scope";
 constexpr const char* TEMP_PATH = "/.crosspoint/epaper-hub.part";
 constexpr const char* SNAPSHOT_PATH = "/api/v1/kiosk/snapshot?view=x4";
 constexpr size_t MAX_SNAPSHOT_BYTES = 24 * 1024;
+constexpr size_t ENVELOPE_HEADER = 40;  // "X4S1" (4) + uint32_t generation (4) + sha256 (32)
 
 bool isVisibleAscii(const std::string& value) {
   return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= 0x21 && c <= 0x7e; });
@@ -55,10 +59,12 @@ MenuConfig readMenu(JsonVariantConst menu) {
   return candidate.visible(candidate.selected) ? candidate : MenuConfig{};
 }
 
-bool readSnapshot(const char* path, Snapshot& snapshot) {
-  HalFile file;
-  if (!Storage.openFileForRead("HUB", path, file) || file.size() > MAX_SNAPSHOT_BYTES) return false;
+bool sha256Bytes(const uint8_t* data, size_t len, uint8_t out[32]) {
+  return mbedtls_sha256(data, len, out, 0) == 0;
+}
 
+bool parseSnapshotJson(const std::string& raw, Snapshot& snapshot) {
+  if (raw.empty() || raw.size() > MAX_SNAPSHOT_BYTES) return false;
   JsonDocument filter;
   filter["host_total"] = true;
   filter["hosts"][0]["alert"] = true;
@@ -84,7 +90,7 @@ bool readSnapshot(const char* path, Snapshot& snapshot) {
   filter["hosts"][0]["cpu_pct"] = true;
   filter["hosts"][0]["mem_pct"] = true;
   JsonDocument json;
-  if (deserializeJson(json, file, DeserializationOption::Filter(filter))) return false;
+  if (deserializeJson(json, raw, DeserializationOption::Filter(filter))) return false;
   const auto timestamp = json["ts"].as<uint32_t>();
   if (timestamp == 0 || !json["weather"].is<JsonObjectConst>() || !json["hosts"].is<JsonArrayConst>()) return false;
 
@@ -136,7 +142,86 @@ bool readSnapshot(const char* path, Snapshot& snapshot) {
   snapshot = std::move(parsed);
   return true;
 }
+
+bool readSnapshotSlot(const char* path, Snapshot& snapshot, uint32_t& generation, std::string* rawPayload = nullptr) {
+  HalFile file;
+  if (!Storage.openFileForRead("HUB", path, file)) return false;
+  const size_t fsize = file.size();
+  if (fsize == 0 || fsize > MAX_SNAPSHOT_BYTES + ENVELOPE_HEADER) return false;
+  std::string raw(fsize, 0);
+  if (file.read(raw.data(), fsize) != int(fsize)) return false;
+  generation = 0;
+  std::string payload;
+  if (fsize > ENVELOPE_HEADER && std::memcmp(raw.data(), "X4S1", 4) == 0) {
+    uint32_t gen = 0;
+    std::memcpy(&gen, raw.data() + 4, 4);
+    uint8_t actual[32];
+    payload = raw.substr(ENVELOPE_HEADER);
+    if (gen == 0 || !sha256Bytes(reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), actual) ||
+        std::memcmp(actual, raw.data() + 8, 32) != 0) return false;
+    generation = gen;
+  } else {
+    if (fsize > MAX_SNAPSHOT_BYTES) return false;
+    payload = std::move(raw);
+  }
+  if (!parseSnapshotJson(payload, snapshot)) return false;
+  if (rawPayload) *rawPayload = std::move(payload);
+  return true;
+}
+
+uint32_t highestCacheGeneration() {
+  uint32_t best = 0;
+  for (int i = 0; i < 2; ++i) {
+    Snapshot tmp;
+    uint32_t gen = 0;
+    if (readSnapshotSlot(CACHE_PATHS[i], tmp, gen) && gen > best) best = gen;
+  }
+  return best;
+}
 }  // namespace
+
+std::string configScope(const Config& config) {
+  if (config.gatewayUrl.empty()) return "";
+  std::string material = config.gatewayUrl;
+  material.push_back('\0');
+  material += config.deviceId;
+  uint8_t hash[32];
+  if (!sha256Bytes(reinterpret_cast<const uint8_t*>(material.data()), material.size(), hash)) return "";
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(16);
+  for (int i = 0; i < 8; ++i) {
+    out.push_back(hex[hash[i] >> 4]);
+    out.push_back(hex[hash[i] & 0x0f]);
+  }
+  return out;
+}
+
+bool syncCacheScope(const Config& config) {
+  const auto scope = configScope(config);
+  if (scope.empty()) return true;  // Keep local caches intact while disconnected.
+  std::string previous;
+  HalFile file;
+  if (Storage.openFileForRead("HUB", SCOPE_PATH, file) && file.size() > 0 && file.size() <= 64) {
+    previous.resize(file.size());
+    if (file.read(previous.data(), previous.size()) != int(previous.size())) previous.clear();
+  }
+  file.close();
+  if (previous == scope) return true;
+  if (!previous.empty()) {
+    // Identity or gateway changed: drop stale caches from the previous binding.
+    Storage.remove(CACHE_PATHS[0]);
+    Storage.remove(CACHE_PATHS[1]);
+    Storage.remove("/.crosspoint/epaper-hub-mijia.pack");
+    Storage.remove("/.crosspoint/epaper-hub-words.pack");
+    Storage.remove("/.crosspoint/epaper-hub-photos.pack");
+  }
+  if (Storage.ensureDirectoryExists("/.crosspoint") && Storage.openFileForWrite("HUB", SCOPE_PATH, file)) {
+    file.write(reinterpret_cast<const uint8_t*>(scope.data()), scope.size());
+    file.close();
+  }
+  return previous.empty();
+}
 
 static constexpr const char* DETACHED = "/epaper-hub.disconnected";
 
@@ -147,6 +232,7 @@ bool gatewayDetached() {
 bool changeGatewayLink(bool reconnect) {
   const auto from = reconnect ? DETACHED : CONFIG_PATH;
   const auto to = reconnect ? CONFIG_PATH : DETACHED;
+  if (!reconnect && Storage.exists(to)) Storage.remove(to);
   return !Storage.exists(to) && Storage.rename(from, to);
 }
 
@@ -164,11 +250,17 @@ static bool saveDeviceId(std::string& assigned) {
   if (json.overflowed() || measureJson(json) > 1024 || !Storage.openFileForWrite("HUB", temp, file)) return false;
   const auto written = serializeJson(json, file);
   file.close();
-  if (written != measureJson(json) || !Storage.openFileForRead("HUB", temp, file)) return false;
+  if (written != measureJson(json) || !Storage.openFileForRead("HUB", temp, file)) {
+    Storage.remove(temp);
+    return false;
+  }
   JsonDocument check;
   const bool ok = !deserializeJson(check, file) && check == json;
   file.close();
-  if (!ok || !Storage.replaceFile(temp, CONFIG_PATH)) return false;
+  if (!ok || !Storage.replaceFile(temp, CONFIG_PATH)) {
+    Storage.remove(temp);
+    return false;
+  }
   assigned = id;
   return true;
 }
@@ -206,10 +298,15 @@ Config loadConfig() {
 
 int loadCache(Snapshot& snapshot) {
   int slot = -1;
+  uint32_t bestGen = 0;
   for (int i = 0; i < 2; ++i) {
     Snapshot candidate;
-    if (readSnapshot(CACHE_PATHS[i], candidate) && candidate.timestamp >= snapshot.timestamp) {
+    uint32_t gen = 0;
+    if (!readSnapshotSlot(CACHE_PATHS[i], candidate, gen)) continue;
+    const bool newer = (slot < 0) || (gen > bestGen) || (gen == bestGen && candidate.timestamp > snapshot.timestamp);
+    if (newer) {
       snapshot = std::move(candidate);
+      bestGen = gen;
       slot = i;
     }
   }
@@ -217,12 +314,32 @@ int loadCache(Snapshot& snapshot) {
 }
 
 static FetchResult commitSnapshot(Snapshot& snapshot, int& cacheSlot) {
-  if (!readSnapshot(TEMP_PATH, snapshot)) {
+  uint32_t ignored = 0;
+  std::string payload;
+  if (!readSnapshotSlot(TEMP_PATH, snapshot, ignored, &payload)) {
     Storage.remove(TEMP_PATH);
     return FetchResult::InvalidData;
   }
-  const int nextSlot = cacheSlot == 0 ? 1 : 0;
-  if (!Storage.replaceFile(TEMP_PATH, CACHE_PATHS[nextSlot])) {
+  const uint32_t prevGen = highestCacheGeneration();
+  const uint32_t nextGen = prevGen < UINT32_MAX ? prevGen + 1 : 1;
+  const int nextSlot = static_cast<int>(nextGen % 2);
+  uint8_t digest[32];
+  if (!sha256Bytes(reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), digest)) {
+    Storage.remove(TEMP_PATH);
+    return FetchResult::Uncached;
+  }
+  HalFile out;
+  bool written = Storage.ensureDirectoryExists("/.crosspoint") && Storage.openFileForWrite("HUB", TEMP_PATH, out);
+  if (written) {
+    uint8_t hdr[ENVELOPE_HEADER];
+    std::memcpy(hdr, "X4S1", 4);
+    std::memcpy(hdr + 4, &nextGen, 4);
+    std::memcpy(hdr + 8, digest, 32);
+    written = out.write(hdr, sizeof(hdr)) == sizeof(hdr) &&
+              out.write(reinterpret_cast<const uint8_t*>(payload.data()), payload.size()) == payload.size();
+    written = out.close() && written;
+  }
+  if (!written || !Storage.replaceFile(TEMP_PATH, CACHE_PATHS[nextSlot])) {
     Storage.remove(TEMP_PATH);
     return FetchResult::Uncached;
   }

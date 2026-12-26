@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cctype>
 #include <cstddef>
+#include <cstdlib>
 #include <string>
 
 namespace epaper_hub {
@@ -9,6 +11,18 @@ namespace epaper_hub {
 struct PushFrame {
   enum class Result { Waiting, Complete, Error };
   std::string id, payload;
+  int statusCode = 0;
+
+  static bool startsWithIgnoreCase(const std::string& s, const char* prefix) {
+    size_t i = 0;
+    for (; prefix[i]; ++i) {
+      if (i >= s.size()) return false;
+      if (std::tolower(static_cast<unsigned char>(s[i])) !=
+          std::tolower(static_cast<unsigned char>(prefix[i]))) return false;
+    }
+    return true;
+  }
+
   Result feed(char c) {
     if (c == '\r') return Result::Waiting;
     if (c != '\n') {
@@ -18,14 +32,18 @@ struct PushFrame {
     }
     if (headers) {
       if (!status) {
-        if (line.rfind("HTTP/1.0 200 ", 0) && line.rfind("HTTP/1.1 200 ", 0)) return Result::Error;
+        if (line.size() < 12 || (line.rfind("HTTP/1.0 ", 0) && line.rfind("HTTP/1.1 ", 0))) return Result::Error;
+        statusCode = std::atoi(line.c_str() + 9);
+        if (statusCode != 200 || line[12] != ' ') return Result::Error;
         status = true;
       } else if (line.empty()) {
         if (!eventStream) return Result::Error;
         headers = false;
-      } else if (!line.rfind("Content-Type: text/event-stream", 0)) {
-        eventStream = true;
-      } else if (!line.rfind("Transfer-Encoding:", 0)) {
+      } else if (startsWithIgnoreCase(line, "content-type:")) {
+        size_t pos = 13;
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+        if (startsWithIgnoreCase(line.substr(pos), "text/event-stream")) eventStream = true;
+      } else if (startsWithIgnoreCase(line, "transfer-encoding:")) {
         return Result::Error;
       }
     } else if (line.empty()) {

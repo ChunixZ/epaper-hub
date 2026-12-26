@@ -45,9 +45,11 @@ void HubDashboardActivity::onEnter() {
     RenderLock lock(*this);
     config = epaper_hub::loadConfig();
     detached = epaper_hub::gatewayDetached();
+    epaper_hub::syncCacheScope(config);
     lockRow = photoChoice = -1;
     systemRow = -1;
     confirmChange = false;
+    snapshot = {};
     cacheSlot = epaper_hub::loadCache(snapshot);
     cached = cacheSlot >= 0;
     detail.reset();
@@ -82,7 +84,13 @@ void HubDashboardActivity::releaseWifi() {
 }
 
 void HubDashboardActivity::beginRefresh() {
-  if (config.gatewayUrl.empty()) return;
+  if (config.gatewayUrl.empty()) {
+    RenderLock lock(*this);
+    status = detached ? "已断开网关" : "请检查 epaper-hub.json";
+    cards.status = status;
+    requestUpdate();
+    return;
+  }
   if (WiFi.status() == WL_CONNECTED) {
     fetchPending = true;
     return;
@@ -153,7 +161,8 @@ void HubDashboardActivity::fetchCards() {
     RenderLock lock(*this);
     cards.sync(sections.active, config, batchOffset);
   }
-  if (!listening && (sections.active != epaper_hub::Section::Mijia || !cards.live)) releaseWifi();
+  // Turn Wi-Fi off after offline collections (Words/Photos) finish syncing to save battery.
+  if (sections.active != epaper_hub::Section::Mijia || (!listening && !cards.live)) releaseWifi();
   requestUpdate();
 }
 
@@ -286,8 +295,9 @@ void HubDashboardActivity::systemInput() {
       OpdsServer server;
       server.name = "ePaper Hub";
       server.url = config.gatewayUrl + "/api/v1/x4/opds";
-      if (!config.deviceToken.empty()) server.customHeaders[0] = {"X-Device-Token", config.deviceToken};
-      if (!config.deviceId.empty()) server.customHeaders[1] = {"X-Device-Id", config.deviceId};
+      size_t headerIdx = 0;
+      if (!config.deviceToken.empty()) server.customHeaders[headerIdx++] = {"X-Device-Token", config.deviceToken};
+      if (!config.deviceId.empty()) server.customHeaders[headerIdx++] = {"X-Device-Id", config.deviceId};
       startActivityForResult(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, std::move(server)), done);
     } else if (systemRow == Reading) {
       startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
@@ -316,13 +326,24 @@ void HubDashboardActivity::systemInput() {
     systemMessage = "已使用独立设备 ID";
   } else if (!confirmChange) {
     confirmChange = true;
-    systemMessage = systemRow == Identity ? "再次确认使用新 ID 和默认看板" :
-                    detached ? "再次确认重新连接" : "再次确认断开并保留本地数据";
+    if (systemRow == Identity) {
+      epaper_hub::Reviews pending;
+      pending.restore(epaper_hub::configScope(config));
+      systemMessage = pending.count() ? "有未同步词卡,确认将隔离旧记录" : "再次确认使用新 ID 和默认看板";
+    } else {
+      systemMessage = detached ? "再次确认重新连接" : "再次确认断开并保留本地数据";
+    }
   } else {
     confirmChange = false;
     const bool ok = systemRow == Identity ? epaper_hub::assignDeviceId() : epaper_hub::changeGatewayLink(detached);
     config = epaper_hub::loadConfig();
     detached = epaper_hub::gatewayDetached();
+    if (!epaper_hub::syncCacheScope(config)) {
+      snapshot = {};
+      cacheSlot = -1;
+      cached = false;
+      cards = {};
+    }
     state = config.gatewayUrl.empty() ? SyncState::Error : SyncState::Ready;
     status = detached ? "已断开网关" : config.gatewayUrl.empty() ? "请检查 epaper-hub.json" : "按确认刷新";
     systemMessage = !ok ? "操作失败 / 请检查存储卡" : detached ? "已断开网关" : "返回菜单长按确认同步";
@@ -401,10 +422,12 @@ void HubDashboardActivity::loop() {
         RenderLock lock(*this);
         sections.open();
         cards = {};
-        sync = !cards.load(sections.active) || !cards.pack.count || sections.active == Section::Mijia;
+        sync = !cards.load(sections.active, false, epaper_hub::configScope(config)) ||
+               !cards.pack.count || sections.active == Section::Mijia;
         batchOffset = 0;
       }
       if (sync) beginRefresh();
+      else if (sections.active != Section::Mijia) releaseWifi();
       requestUpdate();
     } else if (back || confirm || previous || next) {
       bool sync = false;
