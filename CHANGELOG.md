@@ -6,6 +6,13 @@ All notable changes to **ePaper Hub** are documented here.
 
 - Built a read-only X4 USB tool for firmware status, filtered logs and framebuffer capture.
 
+## [v0.9.26] - 2026-12-20
+
+- Publish Waveshare status reporting with a one-hour default and configurable intervals. Keep the lock image during scheduled reports; physical power-off retains its original behavior.
+- Deploy the gateway reporting settings API, with separate desired and device-confirmed periods.
+- Release iOS companion 0.9.3 (build 2) with the shared home overview and Waveshare reporting controls. Install the signed app on the connected iPhone.
+- Verify the published firmware download against the release image. X4 firmware channels are unchanged; hourly device testing is pending after upgrade.
+
 ## [v0.9.22] - 2026-12-15
 
 - Keep the Waveshare clock footer readable during weather sync and when the gateway reports an alert.

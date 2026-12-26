@@ -13,10 +13,11 @@
 
 ## 界面评审
 
-[四端交互原型](mockups/ui-review.html) · [问题优先级与验收方法](research/ui-review.md)
+[四端交互原型](mockups/ui-review.html) · [问题优先级与验收方法](research/ui-review.md) · [iOS 优化计划与验收](products/ios/optimization.md)
 
 ## 开发参考
 
+- [双机固件排查与验收](research/firmware-review.md)
 - [系统架构](architecture.md) · [版本记录](../CHANGELOG.md)
 - [设备登记](../contracts/device-registration.md) · [遥测](../contracts/telemetry.md) · [快照](../contracts/kiosk-snapshot.md) · [X4 OTA](../contracts/xteink-x4-ota.md)
 - 架构决策涵盖[单仓库与网关](decisions/001-monorepo.md)、[CrossPoint 集成](decisions/002-crosspoint.md)、[签名发布](decisions/003-signed-ota.md)。

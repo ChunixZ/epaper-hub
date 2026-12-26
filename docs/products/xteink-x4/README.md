@@ -1,6 +1,6 @@
 # Xteink X4 家庭看板
 
-[文档首页](../../README.md) · [安装与更新](installation.md) · [恢复与排错](recovery.md) · [实机验收](validation.md) · [USB 调试](usb.md) · [硬件](hardware.md) · [开发与构建](../../../clients/xteink-x4/README.md)
+[文档首页](../../README.md) · [安装与更新](installation.md) · [恢复与排错](recovery.md) · [实机验收](validation.md) · [USB 调试](usb.md) · [硬件](hardware.md) · [开发与构建](../../../clients/xteink-x4/README.md) · [固件排查与验收](../../research/firmware-review.md#xteink-x4)
 
 在 CrossPoint 首页选 **ePaper Hub**。列表主题的入口在设置之后，封面网格主题的入口是最右侧的 Wi-Fi 图标。
 

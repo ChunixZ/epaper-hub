@@ -25,5 +25,6 @@ jobs:
       - run: npm --prefix frontend ci && npm --prefix frontend run build
       - run: pip install -r requirements.txt pyserial
       - run: python ../tools/test_x4_usb.py
+      - run: PYTHONPATH=. python tests/widget.py
       - run: PYTHONPATH=. python tests/compact.py && python tests/smoke.py
       - run: docker build -t epaper-hub:test .
