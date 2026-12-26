@@ -1,6 +1,7 @@
 import X4Push from "./X4Push";
 import X4MenuSettings, { defaultMenu } from "./X4MenuSettings";
 import { useState } from "react";
+import { api } from "./api";
 import { useData } from "./resources";
 
 function preferences({ config, hosts }) {

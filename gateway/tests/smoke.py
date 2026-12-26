@@ -432,11 +432,24 @@ class Gateway(unittest.TestCase):
         self.assertEqual(c.get(href).status_code, 404)
 
     def test_pages(self):
+        import re
+
+        self.http.get("/healthz").raise_for_status()
+        sess = self.http.get("/api/admin/session").raise_for_status().json()
+        self.assertTrue(sess["authenticated"])
+        self.assertFalse(sess["password_required"])
+
+        for page in ("/", "/kiosk"):
+            resp = self.http.get(page).raise_for_status()
+            self.assertEqual(resp.headers.get("cache-control"), "no-cache")
+            self.assertEqual(resp.headers.get("x-content-type-options"), "nosniff")
+            assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', resp.text)
+            self.assertGreaterEqual(len(assets), 3)
+            for asset in assets:
+                ar = self.http.get(asset).raise_for_status()
+                self.assertIn("immutable", ar.headers.get("cache-control", ""))
+
         for path in [
-            "/",
-            "/kiosk",
-            "/admin.js",
-            "/kiosk.js",
             "/api/admin/overview",
             "/api/admin/books",
             "/api/admin/diag/logs",

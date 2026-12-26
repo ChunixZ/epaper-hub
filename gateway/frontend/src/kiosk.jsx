@@ -1,24 +1,54 @@
-import ThemePicker from "./ThemePicker";
 import { createRoot } from "react-dom/client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import ErrorBoundary from "./ErrorBoundary";
+import ThemePicker from "./ThemePicker";
 
 const publicMode = new URLSearchParams(location.search).get("public") === "1";
+
+function readStoredToken() {
+  try {
+    return sessionStorage.getItem("kiosk_device_token") || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveStoredToken(value) {
+  try {
+    if (value) sessionStorage.setItem("kiosk_device_token", value);
+    else sessionStorage.removeItem("kiosk_device_token");
+  } catch {}
+}
+
 async function request(path, body, timeoutMs = 12000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  const headers = { "Content-Type": "application/json" };
+  const headers = {};
+  if (body) headers["Content-Type"] = "application/json";
+  const token = readStoredToken();
+  if (token && path.startsWith("v1/")) headers["X-Device-Token"] = token;
   try {
     const r = await fetch("/api/" + path, {
+      credentials: "same-origin",
       signal: ctrl.signal,
-      ...(body ? { method: "POST", headers, body: JSON.stringify(body) } : {}),
+      ...(body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers }),
     });
-    if (r.status === 401) throw Error("需要登录或设备令牌无效");
-    if (!r.ok) throw Error("HTTP " + r.status);
+    if (r.status === 401) {
+      const err = new Error("需要登录或设备令牌无效");
+      err.status = 401;
+      throw err;
+    }
+    if (!r.ok) {
+      const err = new Error("HTTP " + r.status);
+      err.status = r.status;
+      throw err;
+    }
     return await r.json();
   } finally {
     clearTimeout(timer);
   }
 }
+
 function Clock() {
   const [d, set] = useState(new Date());
   useEffect(() => {
@@ -36,6 +66,7 @@ function Clock() {
     </div>
   );
 }
+
 function Host({ h }) {
   return (
     <div className={"host-row " + (h.alerts?.length ? "alert" : "")}>
@@ -65,39 +96,129 @@ function Host({ h }) {
     </div>
   );
 }
+
 function Kiosk() {
-  const [data, set] = useState({}),
-    [status, info] = useState("连接中…"),
-    [answer, say] = useState("输入问题或指令，通过家庭网关调用 AI。");
-  async function refresh() {
+  const [data, set] = useState({});
+  const [status, info] = useState("连接中…");
+  const [needsAuth, setNeedsAuth] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [busyDid, setBusyDid] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [answer, say] = useState("输入问题或指令，通过家庭网关调用 AI。");
+  const seqRef = useRef(0);
+  const failuresRef = useRef(0);
+  const timerRef = useRef(null);
+
+  const scheduleNext = useCallback((fn) => {
+    clearTimeout(timerRef.current);
+    const delay = failuresRef.current <= 1 ? 15000 : failuresRef.current === 2 ? 30000 : 60000;
+    timerRef.current = setTimeout(fn, delay);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
       const d = await request("v1/kiosk/snapshot");
+      if (seq !== seqRef.current) return;
+      failuresRef.current = 0;
       set(d);
+      setNeedsAuth(false);
+      setAuthError("");
       info("已同步");
     } catch (e) {
-      info(e.message.startsWith("需要登录") ? e.message : "连接中断，正在重试");
+      if (seq !== seqRef.current) return;
+      failuresRef.current += 1;
+      if (e.status === 401 || e.message.startsWith("需要登录")) {
+        setNeedsAuth(true);
+        info(e.message);
+      } else {
+        info("连接中断，正在重试");
+      }
+    } finally {
+      if (seq === seqRef.current) scheduleNext(refresh);
     }
-  }
+  }, [scheduleNext]);
+
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, 15000);
-    return () => clearInterval(timer);
+    const wake = () => {
+      if (!document.hidden) {
+        failuresRef.current = 0;
+        refresh();
+      }
+    };
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+    return () => {
+      clearTimeout(timerRef.current);
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    let lock = null;
+    async function acquire() {
+      try {
+        if ("wakeLock" in navigator && !document.hidden) {
+          lock = await navigator.wakeLock.request("screen");
+        }
+      } catch {}
+    }
+    acquire();
+    const onVis = () => {
+      if (!document.hidden) acquire();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      lock?.release?.().catch(() => {});
+    };
   }, []);
+
+  async function handleUnlock(e) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const mode = fd.get("mode");
+    const secret = String(fd.get("secret") || "").trim();
+    if (!secret) return;
+    setAuthError("");
+    if (mode === "token") {
+      saveStoredToken(secret);
+      failuresRef.current = 0;
+      await refresh();
+      return;
+    }
+    try {
+      await request("admin/login", { password: secret });
+      failuresRef.current = 0;
+      await refresh();
+    } catch (err) {
+      setAuthError(err.message || "登录失败");
+    }
+  }
+
   async function toggle(d) {
-    if (d.controllable === false) return;
+    if (d.controllable === false || busyDid) return;
+    setBusyDid(d.did);
     try {
       const res = await request("admin/mijia/control", { did: d.did, power: !d.on });
       if (res && res.ok === false) throw Error(res.error || "设备未响应");
       setTimeout(refresh, 400);
     } catch (e) {
       info("控制失败 · " + e.message);
+    } finally {
+      setBusyDid("");
     }
   }
+
   async function ask(e) {
     e.preventDefault();
-    const input = e.currentTarget.elements.question,
-      text = input.value.trim();
+    if (asking) return;
+    const input = e.currentTarget.elements.question;
+    const text = input.value.trim();
     if (!text) return;
+    setAsking(true);
     say("思考中…");
     try {
       const result = await request("admin/ai/test", { text, need_audio: false }, 60000);
@@ -106,30 +227,34 @@ function Kiosk() {
       refresh();
     } catch (err) {
       say("请求失败 · " + err.message);
+    } finally {
+      setAsking(false);
     }
   }
-  const t = data.telemetry || {},
-    w = data.weather || {},
-    v = data.vocab_word || {},
-    ai = data.ai_usage || {},
-    devices = data.mijia || [];
-  const c = w.weather_code,
-    icon =
-      c === 0
-        ? "☀️"
-        : c <= 2
-          ? "⛅"
-          : c === 3
-            ? "☁️"
-            : c === 45 || c === 48
-              ? "🌫️"
-              : c >= 71 && c <= 86
-                ? "❄️"
-                : c >= 95
-                  ? "⛈️"
-                  : "🌧️";
+
+  const t = data.telemetry || {};
+  const w = data.weather || {};
+  const v = data.vocab_word || {};
+  const ai = data.ai_usage || {};
+  const devices = data.mijia || [];
+  const c = w.weather_code;
+  const icon =
+    c === 0
+      ? "☀️"
+      : c <= 2
+        ? "⛅"
+        : c === 3
+          ? "☁️"
+          : c === 45 || c === 48
+            ? "🌫️"
+            : c >= 71 && c <= 86
+              ? "❄️"
+              : c >= 95
+                ? "⛈️"
+                : "🌧️";
+
   return (
-    <>
+    <ErrorBoundary>
       <header className="topbar">
         <div className="brand">
           <img src="/favicon.svg" alt="" />
@@ -143,6 +268,7 @@ function Kiosk() {
         <div className="actions">
           <ThemePicker />
           <button
+            type="button"
             className="btn"
             onClick={() => {
               if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
@@ -158,6 +284,20 @@ function Kiosk() {
           )}
         </div>
       </header>
+      {needsAuth && !publicMode && (
+        <form className="card" onSubmit={handleUnlock} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
+          <strong>看板需要身份验证</strong>
+          <select name="mode" defaultValue="password" aria-label="验证方式">
+            <option value="password">管理员密码</option>
+            <option value="token">设备令牌</option>
+          </select>
+          <input name="secret" type="password" required placeholder="输入密码或设备令牌" style={{ flex: 1, minWidth: 180 }} />
+          <button type="submit" className="btn">
+            解锁看板
+          </button>
+          {authError && <span role="alert">{authError}</span>}
+        </form>
+      )}
       <main className={"grid" + (!devices.length ? " no-devices" : "")}>
         <section className="card">
           <h2>
@@ -208,7 +348,8 @@ function Kiosk() {
                     const readonly = publicMode || d.controllable === false;
                     return (
                       <button
-                        disabled={readonly}
+                        type="button"
+                        disabled={readonly || busyDid === d.did}
                         key={d.did}
                         className={"dev-card " + (d.on ? "on" : "")}
                         onClick={readonly ? undefined : () => toggle(d)}
@@ -227,8 +368,10 @@ function Kiosk() {
               <>
                 <h2 style={{ marginTop: "auto" }}>AI 快捷助手</h2>
                 <form className="ai-form" onSubmit={ask}>
-                  <input name="question" aria-label="提问" placeholder="问点什么，或说把书房灯关掉…" />
-                  <button className="btn">发送</button>
+                  <input name="question" aria-label="提问" placeholder="问点什么，或说把书房灯关掉…" disabled={asking} />
+                  <button type="submit" className="btn" disabled={asking}>
+                    {asking ? "…" : "发送"}
+                  </button>
                 </form>
                 <div className="ai-reply" role="status">
                   {answer}
@@ -238,7 +381,8 @@ function Kiosk() {
           </section>
         )}
       </main>
-    </>
+    </ErrorBoundary>
   );
 }
+
 createRoot(document.getElementById("root")).render(<Kiosk />);

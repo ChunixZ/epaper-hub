@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { api, apiJson } from "./api";
 import { useData } from "./resources";
 
 export default function X4Pairing({ reader, epoch }) {
@@ -19,15 +20,12 @@ export default function X4Pairing({ reader, epoch }) {
     if (password !== form.elements.repeat.value) return setMessage("两次输入的密码不一致。");
     setBusy(true);
     try {
-      await api("/api/admin/secrets", {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ admin_password: password }),
-      });
-      setAdminPassword(password);
+      await apiJson("/api/admin/secrets", "PUT", { admin_password: password });
+      await apiJson("/api/admin/login", "POST", { password });
       form.reset();
       setMessage("管理员密码已设置，请妥善保管。");
+      window.dispatchEvent(new Event("hub-session-changed"));
       reload();
-      reloadAll();
     } catch (err) {
       setMessage(err.message);
     } finally {

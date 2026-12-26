@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "./api";
 import { date, mutate, useData } from "./resources";
 
 const versionLabel = (m) => m?.version || (m ? "r" + m.release : "未发布");
