@@ -30,6 +30,18 @@ final class GatewayStore: ObservableObject {
             .store(in: &subscriptions)
     }
 
+    deinit {
+        snapshotTask?.cancel()
+        readerTask?.cancel()
+    }
+
+    func cancelPending() {
+        snapshotTask?.cancel()
+        readerTask?.cancel()
+        snapshotTask = nil
+        readerTask = nil
+    }
+
     func selectGateway(_ address: String, token: String) {
         let address = GatewayAddress.normalized(address)
         guard baseURL != address || self.token != token else { return }
@@ -59,16 +71,17 @@ final class GatewayStore: ObservableObject {
         let context = generation
         let address = baseURL, credential = token
         let start = Date()
-        let task = Task { [self] in
-            let result = await snapshot.refresh {
+        let task = Task { [weak self] in
+            guard let self else { return nil as LANHostSnapshot? }
+            let result = await self.snapshot.refresh {
                 if let fetch { return try await fetch() }
-                return try await api.fetchHostSnapshot(baseURL: address, token: credential)
+                return try await self.api.fetchHostSnapshot(baseURL: address, token: credential)
             }
-            guard context == generation else { return nil as LANHostSnapshot? }
+            guard context == self.generation else { return nil as LANHostSnapshot? }
             if let result {
-                latencyMs = Int(Date().timeIntervalSince(start) * 1000)
-                receivedAt = Date()
-                publishAlerts(result, gateway: address)
+                self.latencyMs = Int(Date().timeIntervalSince(start) * 1000)
+                self.receivedAt = Date()
+                self.publishAlerts(result, gateway: address)
             }
             return result
         }
@@ -84,10 +97,11 @@ final class GatewayStore: ObservableObject {
         guard !baseURL.isEmpty else { return nil }
         let context = generation
         let address = baseURL, credential = token
-        let task = Task { [self] in
-            await readers.refresh {
+        let task = Task { [weak self] in
+            guard let self else { return nil as ReaderList? }
+            return await self.readers.refresh {
                 if let fetch { return try await fetch() }
-                return try await api.fetchReaders(baseURL: address, token: credential)
+                return try await self.api.fetchReaders(baseURL: address, token: credential)
             }
         }
         readerTask = task

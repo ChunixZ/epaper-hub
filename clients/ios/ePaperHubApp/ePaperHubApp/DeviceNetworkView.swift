@@ -7,6 +7,7 @@ struct DeviceNetworkView: View {
     @State private var wifiSSID: String = ""
     @State private var wifiPass: String = ""
     @State private var wifiNetMode: Int = 0
+    @State private var modeEdited = false
     @State private var bleCfgTip: String = ""
     @State private var submittingWiFi = false
 
@@ -26,7 +27,7 @@ struct DeviceNetworkView: View {
                                 .font(.caption)
                         }
                     } else {
-                        ForEach(Array(savedList.enumerated()), id: \.element) { idx, ssid in
+                        ForEach(Array(savedList.enumerated()), id: \.offset) { idx, ssid in
                             HStack(spacing: 8) {
                                 Image(systemName: idx == 0 ? "wifi.circle.fill" : "wifi")
                                     .foregroundStyle(idx == 0 ? .blue : .secondary)
@@ -96,6 +97,11 @@ struct DeviceNetworkView: View {
                     Text("仅 Wi-Fi").tag(1)
                     Text("仅蓝牙 (BLE)").tag(2)
                 }
+                .onChange(of: wifiNetMode) { newVal in
+                    if let current = bridge.deviceStatus?.nmod, newVal != current {
+                        modeEdited = true
+                    }
+                }
                 HStack {
                     Button {
                         let trimmed = wifiSSID.trimmingCharacters(in: .whitespaces)
@@ -141,6 +147,7 @@ struct DeviceNetworkView: View {
                 if status.saved {
                     wifiSSID = ""
                     wifiPass = ""
+                    modeEdited = false
                 }
                 if !status.pending { submittingWiFi = false }
             }
@@ -150,6 +157,9 @@ struct DeviceNetworkView: View {
         .task {
             if bridge.isConnected { bridge.requestDeviceStatus() }
             if let mode = bridge.deviceStatus?.nmod { wifiNetMode = mode }
+        }
+        .onChange(of: bridge.deviceStatus?.nmod) { mode in
+            if let mode, !modeEdited { wifiNetMode = mode }
         }
     }
 }

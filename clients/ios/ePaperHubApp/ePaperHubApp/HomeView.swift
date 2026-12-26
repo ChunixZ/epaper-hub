@@ -166,7 +166,11 @@ enum HostAlertNotifications {
         content.title = "ePaper Hub 主机异常告警"
         content.body = message
         content.sound = .default
-        let request = UNNotificationRequest(identifier: "epaper.host.alert", content: content, trigger: nil)
+        let request = UNNotificationRequest(
+            identifier: "epaper.host.alert.\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 }

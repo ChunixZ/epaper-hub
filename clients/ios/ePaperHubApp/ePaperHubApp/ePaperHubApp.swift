@@ -59,7 +59,11 @@ struct ePaperHubApp: App {
                                            active: scenePhase == .active,
                                            visible: navigation.tab == .home || navigation.tab == .device)) {
                 gateway.selectGateway(settings.normalizedBaseURL, token: settings.deviceToken)
-                guard scenePhase == .active, navigation.tab == .home || navigation.tab == .device else { return }
+                guard scenePhase == .active, navigation.tab == .home || navigation.tab == .device else {
+                    gateway.cancelPending()
+                    return
+                }
+                defer { gateway.cancelPending() }
                 while !Task.isCancelled {
                     await gateway.refreshOverview()
                     do { try await Task.sleep(for: .seconds(30)) }

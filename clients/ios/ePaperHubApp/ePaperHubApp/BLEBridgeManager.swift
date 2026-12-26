@@ -2,6 +2,23 @@ import CoreBluetooth
 import Foundation
 import UIKit
 
+/// Isolated observable container for high-frequency BLE diagnostics (RSSI & proxy logs)
+/// so unrelated SwiftUI tabs observing BLEBridgeManager do not re-render on every packet.
+@MainActor
+final class BLEProxyDiagnostics: ObservableObject {
+    @Published var rssi: Int = 0
+    @Published var logs: [ProxyLogEntry] = []
+
+    func append(method: String, path: String, status: Int, ms: Int, bytes: Int, note: String) {
+        logs.insert(
+            ProxyLogEntry(timestamp: Date(), method: method, path: path, statusCode: status,
+                          durationMs: ms, bytes: bytes, note: note),
+            at: 0
+        )
+        if logs.count > 60 { logs.removeLast(logs.count - 60) }
+    }
+}
+
 @MainActor
 final class BLEBridgeManager: NSObject, ObservableObject {
     static weak var shared: BLEBridgeManager?
@@ -33,11 +50,10 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     @Published var isConnected: Bool = false
     @Published var isScanning: Bool = false
     @Published var peripheralName: String = "未连接"
-    @Published var rssi: Int = 0
     @Published var deviceStatus: DeviceStatusSnapshot?
     @Published private(set) var lastStatusReceivedAt: Date?
-    @Published var logs: [ProxyLogEntry] = []
     @Published private(set) var configStatus = NetworkConfigStatus()
+    let diagnostics = BLEProxyDiagnostics()
 
     @Published private(set) var resourceSync: ResourceSync?
     @Published private(set) var readingPosition: ReadingPosition?
@@ -582,8 +598,7 @@ final class BLEBridgeManager: NSObject, ObservableObject {
     }
 
     private func appendLog(method: String, path: String, status: Int, ms: Int, bytes: Int, note: String) {
-        logs.insert(ProxyLogEntry(timestamp: Date(), method: method, path: path, statusCode: status, durationMs: ms, bytes: bytes, note: note), at: 0)
-        if logs.count > 60 { logs.removeLast(logs.count - 60) }
+        diagnostics.append(method: method, path: path, status: status, ms: ms, bytes: bytes, note: note)
     }
 
     private func beginSetup(_ device: CBPeripheral) {
@@ -647,7 +662,7 @@ final class BLEBridgeManager: NSObject, ObservableObject {
         rxChar = nil
         peripheral = nil
         peripheralName = "未连接"
-        rssi = 0
+        diagnostics.rssi = 0
         pendingReqs.removeAll()
         cancelReliableWrites()
         if autoReconnect && settings.backgroundBridgeEnabled && central.state == .poweredOn {
@@ -712,7 +727,7 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
             guard self.isScanning, self.peripheral == nil else { return }
             self.stopScanning()
             self.beginSetup(peripheral)
-            self.rssi = RSSI.intValue
+            self.diagnostics.rssi = RSSI.intValue
             central.connect(peripheral, options: nil)
         }
     }
@@ -744,7 +759,7 @@ extension BLEBridgeManager: CBCentralManagerDelegate {
 extension BLEBridgeManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         Task { @MainActor in
-            if peripheral === self.peripheral, error == nil { self.rssi = RSSI.intValue }
+            if peripheral === self.peripheral, error == nil { self.diagnostics.rssi = RSSI.intValue }
         }
     }
 

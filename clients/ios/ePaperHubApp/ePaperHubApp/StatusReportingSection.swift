@@ -10,12 +10,20 @@ struct StatusReportingSection: View {
     @State private var loading = false
     @State private var saved = false
     @State private var requestedSync = false
+    @State private var loadedContext: [String] = []
+    @State private var dirty = false
 
     var body: some View {
         Section {
             Picker("上报周期", selection: $selected) {
                 ForEach(StatusReportInterval.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.disabled(loading)
+            }
+            .disabled(loading)
+            .onChange(of: selected) { newVal in
+                if let value {
+                    dirty = newVal.rawValue != value.interval_minutes
+                }
+            }
             if let value {
                 if selected.rawValue != value.interval_minutes {
                     Label("有未保存的修改", systemImage: "pencil").font(.footnote).foregroundStyle(.orange)
@@ -64,7 +72,14 @@ struct StatusReportingSection: View {
         } footer: {
             Text("由微雪定时醒来，通过 Wi-Fi 上报电量、温湿度和状态后继续休眠，手机无需常驻。关闭后重新开启，需手动唤醒并联网同步。")
         }
-        .task(id: [settings.normalizedBaseURL, settings.deviceToken]) { await update(save: false) }
+        .task(id: [settings.normalizedBaseURL, settings.deviceToken]) {
+            let key = [settings.normalizedBaseURL, settings.deviceToken]
+            guard loadedContext != key else { return }
+            value = nil
+            dirty = false
+            saved = false
+            await update(save: false)
+        }
     }
 
     private func update(save: Bool) async {
@@ -77,8 +92,12 @@ struct StatusReportingSection: View {
             let result = try await gateway.api.statusReporting(baseURL: address, token: token,
                                                                interval: save ? selected : nil)
             guard !Task.isCancelled, address == settings.normalizedBaseURL, token == settings.deviceToken else { return }
+            loadedContext = [address, token]
             value = result
-            selected = StatusReportInterval(rawValue: result.interval_minutes) ?? .hour
+            if save || !dirty {
+                selected = StatusReportInterval(rawValue: result.interval_minutes) ?? .hour
+                dirty = false
+            }
             saved = save
         } catch {
             guard !Task.isCancelled, address == settings.normalizedBaseURL, token == settings.deviceToken else { return }

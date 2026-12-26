@@ -74,6 +74,11 @@ private struct DevicePage: View {
             _ = await (hosts, versions)
         }
         .task { await loadVersions() }
+        .task(id: device.supports(.mode) && scenePhase == .active ? chartRangeHours : nil) {
+            guard device.supports(.mode), scenePhase == .active else { return }
+            if history.value?.hours != chartRangeHours { history.invalidate(clear: true) }
+            await poll(every: 300, load: loadHistory)
+        }
         .onChange(of: scenePhase) { phase in
             if phase != .active { stopRefreshing() }
         }
@@ -263,7 +268,7 @@ private struct DevicePage: View {
                         }
                     if bridge.isConnected {
                         LabeledContent("蓝牙设备", value: bridge.peripheralName)
-                        LabeledContent("信号", value: "\(bridge.rssi) dBm")
+                        BLERSSIRow(diagnostics: bridge.diagnostics)
                     }
                     if let ms = bridge.connectionMS {
                         LabeledContent("上次连接耗时", value: "\(ms) ms")
@@ -280,19 +285,7 @@ private struct DevicePage: View {
                         if let volts = status.bat_v { LabeledContent("电压", value: String(format: "%.2f V", volts)) }
                     }
                 }
-                DisclosureGroup("中转日志（\(bridge.logs.count)）") {
-                    if bridge.logs.isEmpty { Text("暂无中转记录").foregroundStyle(.secondary) }
-                    ForEach(bridge.logs) { log in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(log.method)  \(log.path) · \(log.statusCode)").font(.caption.monospaced())
-                            Text("\(log.timestamp, style: .time) · \(log.durationMs) ms · \(log.bytes) B · \(log.note)")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if !bridge.logs.isEmpty {
-                        Button("清空日志", role: .destructive) { bridge.logs.removeAll() }
-                    }
-                }
+                BLELogDisclosure(diagnostics: bridge.diagnostics)
             }
         }
     }
@@ -343,11 +336,6 @@ private struct DevicePage: View {
                 } else if history.failure == nil {
                     Text("加载历史曲线中…").font(.caption).foregroundStyle(.secondary)
                 }
-            }
-            .task(id: scenePhase == .active ? chartRangeHours : nil) {
-                guard scenePhase == .active else { return }
-                if history.value?.hours != chartRangeHours { history.invalidate(clear: true) }
-                await poll(every: 300, load: loadHistory)
             }
         } header: {
             AdaptiveRow {
@@ -455,6 +443,36 @@ private struct UpgradeButton: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("升级包 \(info.packageDescription)\n\(info.releaseNotes)\n\n升级期间请保持供电。重启并重连后将自动核对版本。")
+        }
+    }
+}
+
+private struct BLERSSIRow: View {
+    @ObservedObject var diagnostics: BLEProxyDiagnostics
+
+    var body: some View {
+        LabeledContent("信号", value: "\(diagnostics.rssi) dBm")
+    }
+}
+
+private struct BLELogDisclosure: View {
+    @ObservedObject var diagnostics: BLEProxyDiagnostics
+
+    var body: some View {
+        DisclosureGroup("中转日志（\(diagnostics.logs.count)）") {
+            if diagnostics.logs.isEmpty {
+                Text("暂无中转记录").foregroundStyle(.secondary)
+            }
+            ForEach(diagnostics.logs) { log in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(log.method)  \(log.path) · \(log.statusCode)").font(.caption.monospaced())
+                    Text("\(log.timestamp, style: .time) · \(log.durationMs) ms · \(log.bytes) B · \(log.note)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !diagnostics.logs.isEmpty {
+                Button("清空日志", role: .destructive) { diagnostics.logs.removeAll() }
+            }
         }
     }
 }
