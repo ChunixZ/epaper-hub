@@ -1,5 +1,6 @@
 """Internal services. Only the Go gateway listens on the public port."""
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
@@ -49,18 +50,37 @@ async def lifespan(app: FastAPI):
         id="prune_telemetry",
         max_instances=1,
     )
+    scheduler.add_job(
+        lambda: store.prune_old_ai_usage(90),
+        "cron",
+        hour=3,
+        minute=45,
+        id="prune_ai_usage",
+        max_instances=1,
+    )
     scheduler.start()
     try:
         store.prune_old_telemetry(30)
+        store.prune_old_ai_usage(90)
         ensure_daily_calendar(store, force=False)
-        await host_monitor.refresh_all()
-        await weather_svc.refresh()
-        generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached())
-        if mijia_svc.logged_in:
-            await mijia_svc.refresh()
     except Exception:
         pass
+
+    async def _initial_warmup():
+        try:
+            await host_monitor.refresh_all()
+            await weather_svc.refresh()
+            await asyncio.to_thread(
+                generate_morning_brief, store, weather_svc.get_cached(), host_monitor.get_cached()
+            )
+            if mijia_svc.logged_in:
+                await mijia_svc.refresh()
+        except Exception:
+            pass
+
+    warmup_task = asyncio.create_task(_initial_warmup())
     yield
+    warmup_task.cancel()
     scheduler.shutdown(wait=False)
 
 

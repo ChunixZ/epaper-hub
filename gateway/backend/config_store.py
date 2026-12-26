@@ -1,5 +1,6 @@
 """Encrypted SQLite configuration & state store for ePaper Hub Gateway."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -7,7 +8,7 @@ import secrets as pysecrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from cryptography.fernet import Fernet
 
@@ -95,11 +96,18 @@ class ConfigStore:
             key = self.key_path.read_bytes().strip()
         else:
             key = Fernet.generate_key()
-            self.key_path.write_bytes(key)
             try:
-                os.chmod(self.key_path, 0o600)
+                fd = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(key)
+            except FileExistsError:
+                key = self.key_path.read_bytes().strip()
             except OSError:
-                pass
+                self.key_path.write_bytes(key)
+                try:
+                    os.chmod(self.key_path, 0o600)
+                except OSError:
+                    pass
         return Fernet(key)
 
     def encrypt(self, text: str) -> str:
@@ -115,16 +123,21 @@ class ConfigStore:
         except Exception:
             return ""
 
-    def _conn(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA temp_store=MEMORY;")
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS kv_settings (
@@ -213,6 +226,9 @@ class ConfigStore:
                     received INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS x4_reviews_deck_time ON x4_reviews(deck, received);
+                CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry(ts);
+                CREATE INDEX IF NOT EXISTS idx_ai_usage_ts ON ai_usage_log(ts);
+                CREATE INDEX IF NOT EXISTS idx_vocab_deck_due ON vocab_words(deck, next_due_ts, id);
                 CREATE TABLE IF NOT EXISTS dict_entries (
                     word TEXT PRIMARY KEY,
                     phonetic TEXT DEFAULT '',
@@ -312,20 +328,53 @@ class ConfigStore:
         """None keeps the legacy policy. Empty digest blocks a revoked ID."""
         candidate = hashlib.sha256(token.encode()).hexdigest()
         with self._conn() as db:
-            if activate and token.startswith("x4_"):
-                db.execute("""UPDATE x4_keys SET digest=pending,pending=NULL,expires=0
-                              WHERE reader=? AND pending=? AND expires>?""",
-                           (reader, candidate, int(time.time())))
-            row = db.execute("SELECT digest FROM x4_keys WHERE reader=?", (reader,)).fetchone()
-            if row is None or row["digest"] is None:
+            row = db.execute(
+                "SELECT digest, pending, expires FROM x4_keys WHERE reader=?", (reader,)
+            ).fetchone()
+            if row is None:
+                return None
+            if (
+                activate
+                and token.startswith("x4_")
+                and row["pending"]
+                and row["expires"] > int(time.time())
+                and pysecrets.compare_digest(row["pending"], candidate)
+            ):
+                db.execute(
+                    """UPDATE x4_keys SET digest=pending,pending=NULL,expires=0
+                       WHERE reader=? AND pending=? AND expires>?""",
+                    (reader, candidate, int(time.time())),
+                )
+                return True
+            if row["digest"] is None:
                 return None
             return pysecrets.compare_digest(row["digest"], candidate)
+
+    def has_active_x4_keys(self) -> bool:
+        removed = {
+            str(d.get("id", ""))[len("xteink-x4:"):]
+            for d in (self.get_setting("devices") or [])
+            if isinstance(d, dict) and d.get("removed") and str(d.get("id", "")).startswith("xteink-x4:")
+        }
+        now = int(time.time())
+        with self._conn() as db:
+            rows = db.execute("SELECT reader, digest, pending, expires FROM x4_keys").fetchall()
+        for row in rows:
+            if row["reader"] in removed:
+                continue
+            if (row["digest"] and row["digest"] != "") or (row["pending"] and int(row["expires"] or 0) > now):
+                return True
+        return False
 
     def verify_admin_password(self, password: str) -> bool:
         stored = self.get_secret("admin_password_hash")
         if not stored:
             return True  # No password set yet
+        if ":" not in stored:
+            return False
         salt, digest = stored.split(":", 1)
+        if not salt or not digest:
+            return False
         cand = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100_000).hex()
         return pysecrets.compare_digest(cand, digest)
 
@@ -489,6 +538,13 @@ class ConfigStore:
         cutoff = int(time.time()) - max(1, retain_days) * 86400
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM telemetry WHERE ts < ?", (cutoff,))
+            return int(cur.rowcount or 0)
+
+    def prune_old_ai_usage(self, retain_days: int = 90) -> int:
+        """Delete AI usage records older than retain_days to cap SD-card growth."""
+        cutoff = int(time.time()) - max(1, retain_days) * 86400
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM ai_usage_log WHERE ts < ?", (cutoff,))
             return int(cur.rowcount or 0)
 
     def get_ai_usage_analytics(self, days: int = 7) -> Dict[str, Any]:

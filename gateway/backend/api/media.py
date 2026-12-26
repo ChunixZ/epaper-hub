@@ -1,11 +1,12 @@
+import asyncio
 import hashlib
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
-from fastapi import Query
 from backend.media import x4_library
 
 from backend.media.converters import (
@@ -44,6 +45,42 @@ from backend.runtime import (
 )
 
 router = APIRouter()
+
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+MAX_BOOK_BYTES = 20 * 1024 * 1024
+MAX_FONT_BYTES = 25 * 1024 * 1024
+MAX_PHOTO_BYTES = 15 * 1024 * 1024
+MAX_VOCAB_BYTES = 10 * 1024 * 1024
+
+
+def _safe_segment(value: str) -> str:
+    s = (value or "").strip()
+    if not s or s in (".", "..") or "/" in s or "\\" in s or not _SAFE_SEGMENT_RE.fullmatch(s):
+        raise HTTPException(status_code=400, detail="Invalid identifier")
+    return s
+
+
+def _safe_child(root: Path, *parts: str) -> Path:
+    base = root.resolve()
+    candidate = base
+    for part in parts:
+        candidate = candidate / _safe_segment(part)
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(base) or resolved == base:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return resolved
+
+
+async def _read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
+    buf = bytearray()
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(status_code=413, detail="Uploaded file too large")
+    return bytes(buf)
 
 
 @router.get("/api/v1/sync/manifest", dependencies=[Depends(verify_device)])
@@ -89,24 +126,24 @@ async def device_sync_manifest():
 async def device_sync_book_file(book_id: str, filename: str):
     if filename not in ("content.txt", "toc.json", "meta.json"):
         raise HTTPException(status_code=400, detail="Invalid filename")
-    path = store.data_dir / "books" / book_id / filename
-    if not path.exists():
+    path = _safe_child(store.data_dir / "books", book_id, filename)
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(path)
 
 
 @router.get("/api/v1/sync/font/{font_id}/{filename}", dependencies=[Depends(verify_device)])
 async def device_sync_font_file(font_id: str, filename: str):
-    path = (store.data_dir / "fonts" / font_id / Path(filename).name).resolve()
-    if not path.exists() or not str(path).startswith(str((store.data_dir / "fonts").resolve())):
+    path = _safe_child(store.data_dir / "fonts", font_id, filename)
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(path)
 
 
 @router.get("/api/v1/sync/photo/{filename}", dependencies=[Depends(verify_device)])
 async def device_sync_photo_file(filename: str):
-    path = (store.data_dir / "photos" / Path(filename).name).resolve()
-    if not path.exists() or not str(path).startswith(str((store.data_dir / "photos").resolve())):
+    path = _safe_child(store.data_dir / "photos", filename)
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(path)
 
@@ -115,11 +152,8 @@ async def device_sync_photo_file(filename: str):
 async def device_vocab_deck(limit: int = 60, deck: Optional[str] = None):
     if deck and deck.strip():
         chosen = deck.strip()
-        vc = store.get_setting("vocab") or {}
-        vc["active_deck"] = chosen
-        store.set_setting("vocab", vc)
     else:
-        chosen = (store.get_setting("vocab") or {}).get("active_deck", "oxford")
+        chosen = (store.get_setting("vocab") or {}).get("active_deck", "ielts")
     if chosen == "starter_ielts":
         chosen = "ielts"
     # Return a compact batch (<= 60 due words, ~8-10 KB) so ESP32-S3 loads instantly from TF card!
@@ -136,7 +170,7 @@ async def device_dict_lookup(q: str, limit: int = 8):
     return {"query": q, "results": lookup_dictionary(store, q, limit=limit)}
 
 
-@router.get("/api/v1/vocab/audio/{word}")
+@router.get("/api/v1/vocab/audio/{word}", dependencies=[Depends(verify_device)])
 async def device_vocab_audio(word: str):
     path = await synthesize_word_pcm(store, word)
     return FileResponse(path, media_type="application/octet-stream")
@@ -167,9 +201,9 @@ async def admin_list_books():
 
 @router.post("/api/admin/books/upload", dependencies=[Depends(verify_admin)])
 async def admin_upload_book(file: UploadFile = File(...)):
-    raw = await file.read()
+    raw = await _read_upload_limited(file, MAX_BOOK_BYTES)
     try:
-        meta = convert_book_bytes(store, file.filename or "book.txt", raw)
+        meta = await asyncio.to_thread(convert_book_bytes, store, file.filename or "book.txt", raw)
         return {"ok": True, "book": meta}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -180,7 +214,10 @@ async def admin_import_url(body: Dict[str, Any]):
     url = (body.get("url") or "").strip()
     if not url:
         raise HTTPException(status_code=400, detail="URL required")
-    meta = await import_book_from_url(store, url)
+    try:
+        meta = await import_book_from_url(store, url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "book": meta}
 
 
@@ -191,8 +228,9 @@ async def admin_install_starter_books():
 
 @router.put("/api/admin/books/{book_id}", dependencies=[Depends(verify_admin)])
 async def admin_rename_book(book_id: str, body: Dict[str, Any]):
+    safe_id = _safe_segment(book_id)
     try:
-        meta = rename_book(store, book_id, str(body.get("title") or ""))
+        meta = rename_book(store, safe_id, str(body.get("title") or ""))
         return {"ok": True, "book": meta}
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -200,8 +238,8 @@ async def admin_rename_book(book_id: str, body: Dict[str, Any]):
 
 @router.delete("/api/admin/books/{book_id}", dependencies=[Depends(verify_admin)])
 async def admin_delete_book(book_id: str):
-    target = store.data_dir / "books" / Path(book_id).name
-    if target.exists():
+    target = _safe_child(store.data_dir / "books", book_id)
+    if target.is_dir():
         shutil.rmtree(target)
     return {"ok": True}
 
@@ -219,15 +257,15 @@ async def admin_list_fonts():
 
 @router.post("/api/admin/fonts/upload", dependencies=[Depends(verify_admin)])
 async def admin_upload_font(file: UploadFile = File(...)):
-    raw = await file.read()
-    meta = build_epf_font(store, file.filename or "font.ttf", raw)
+    raw = await _read_upload_limited(file, MAX_FONT_BYTES)
+    meta = await asyncio.to_thread(build_epf_font, store, file.filename or "font.ttf", raw)
     return {"ok": True, "font": meta}
 
 
 @router.get("/api/admin/fonts/{font_id}/preview.png")
 async def admin_font_preview(font_id: str):
-    p = store.data_dir / "fonts" / Path(font_id).name / "preview.png"
-    if not p.exists():
+    p = _safe_child(store.data_dir / "fonts", font_id, "preview.png")
+    if not p.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(p, media_type="image/png")
 
@@ -247,8 +285,8 @@ async def admin_set_active_font(body: Dict[str, Any]):
 
 @router.delete("/api/admin/fonts/{font_id}", dependencies=[Depends(verify_admin)])
 async def admin_delete_font(font_id: str):
-    target = store.data_dir / "fonts" / Path(font_id).name
-    if target.exists():
+    target = _safe_child(store.data_dir / "fonts", font_id)
+    if target.is_dir():
         shutil.rmtree(target)
     return {"ok": True}
 
@@ -278,14 +316,16 @@ async def admin_upload_photo(
     dither: str = Form(default="atkinson"),
     contrast: float = Form(default=1.15),
 ):
-    raw = await file.read()
-    meta = convert_photo_bytes(store, file.filename or "photo.png", raw, dither=dither, contrast=contrast)
+    raw = await _read_upload_limited(file, MAX_PHOTO_BYTES)
+    meta = await asyncio.to_thread(
+        convert_photo_bytes, store, file.filename or "photo.png", raw, dither=dither, contrast=contrast
+    )
     return {"ok": True, "photo": meta}
 
 
 @router.post("/api/admin/photos/starter", dependencies=[Depends(verify_admin)])
 async def admin_install_starter_photos():
-    return install_starter_photos(store)
+    return await asyncio.to_thread(install_starter_photos, store)
 
 
 @router.put("/api/admin/photos/reorder", dependencies=[Depends(verify_admin)])
@@ -296,8 +336,9 @@ async def admin_reorder_photos(body: Dict[str, Any]):
 
 @router.put("/api/admin/photos/{photo_id}", dependencies=[Depends(verify_admin)])
 async def admin_rename_photo(photo_id: str, body: Dict[str, Any]):
+    safe_id = _safe_segment(photo_id)
     try:
-        meta = rename_photo(store, photo_id, str(body.get("title") or ""))
+        meta = rename_photo(store, safe_id, str(body.get("title") or ""))
         return {"ok": True, "photo": meta}
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Photo not found")
@@ -305,21 +346,24 @@ async def admin_rename_photo(photo_id: str, body: Dict[str, Any]):
 
 @router.get("/api/admin/photos/{filename}")
 async def admin_photo_preview(filename: str):
-    p = (store.data_dir / "photos" / Path(filename).name).resolve()
-    if not p.exists():
+    if not filename.lower().endswith(".png"):
         raise HTTPException(status_code=404, detail="Not found")
-    return FileResponse(p)
+    p = _safe_child(store.data_dir / "photos", filename)
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(p, media_type="image/png")
 
 
 @router.delete("/api/admin/photos/{photo_id}", dependencies=[Depends(verify_admin)])
 async def admin_delete_photo(photo_id: str):
+    safe_id = _safe_segment(photo_id)
     pdir = store.data_dir / "photos"
-    (store.data_dir / "x4-images" / f"{Path(photo_id).name}.png").unlink(missing_ok=True)
+    (store.data_dir / "x4-images" / f"{safe_id}.png").unlink(missing_ok=True)
     frame = store.get_setting("x4_frame") or {}
-    if frame.get("wallpaper") == photo_id:
+    if frame.get("wallpaper") == safe_id:
         store.set_setting("x4_frame", {**frame, "wallpaper": ""})
     for ext in (".json", ".epimg", ".png", ".x4.png"):
-        (pdir / f"{Path(photo_id).name}{ext}").unlink(missing_ok=True)
+        (pdir / f"{safe_id}{ext}").unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -389,8 +433,8 @@ async def admin_add_vocab(body: Dict[str, Any]):
 
 @router.post("/api/admin/vocab/import", dependencies=[Depends(verify_admin)])
 async def admin_import_vocab(file: UploadFile = File(...), deck: str = Form(default="custom")):
-    raw = await file.read()
-    cnt = import_vocab_bytes(store, deck, file.filename or "vocab.csv", raw)
+    raw = await _read_upload_limited(file, MAX_VOCAB_BYTES)
+    cnt = await asyncio.to_thread(import_vocab_bytes, store, deck, file.filename or "vocab.csv", raw)
     return {"ok": True, "imported": cnt, "deck": deck}
 
 

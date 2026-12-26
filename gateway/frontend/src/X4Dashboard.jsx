@@ -168,7 +168,7 @@ export default function X4Dashboard({ reader, epoch }) {
         })}
         {!count && order.length > 0 && <p>当前选择会隐藏全部主机及其告警。</p>}
         <div className="btn-group">
-          <button className="btn btn-primary" onClick={save}>
+          <button className="btn btn-primary" disabled={!draft || busy} onClick={save}>
             {busy ? "保存中…" : "保存看板"}
           </button>
           <button

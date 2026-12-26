@@ -25,7 +25,7 @@ def require_reader(reader):
 def status(response: Response):
     response.headers["Cache-Control"] = "no-store"
     with store._conn() as db:
-        rows = db.execute("SELECT reader, digest IS NOT NULL AS bound, digest='' AS revoked, expires FROM x4_keys")
+        rows = db.execute("SELECT reader, (digest IS NOT NULL AND digest != '') AS bound, digest='' AS revoked, expires FROM x4_keys")
         return {"enabled": store.has_secret("admin_password_hash"), "readers": [
             {"id": row["reader"], "bound": bool(row["bound"]), "revoked": bool(row["revoked"]),
              "pending": row["expires"] > time.time()} for row in rows

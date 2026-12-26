@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import struct
 import time
@@ -127,20 +128,62 @@ def convert_book_bytes(store, filename: str, raw: bytes) -> Dict[str, Any]:
     return meta
 
 
+def _validate_public_http_url(url: str) -> str:
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("仅支持有效的 http/https 网址")
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise ValueError("不允许导入本机或局域网地址")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"无法解析目标域名: {host}") from exc
+    if not infos:
+        raise ValueError(f"无法解析目标域名: {host}")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise ValueError("不允许导入内网或保留地址")
+    return parsed.geturl()
+
+
 async def import_book_from_url(store, url: str) -> Dict[str, Any]:
     import httpx
     import trafilatura
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-        r = await client.get(url, headers={"User-Agent": "Mozilla/5.0 ePaperHub/1.0"})
-        r.raise_for_status()
-        html = r.text
+    from urllib.parse import urljoin
+
+    max_bytes = 10 * 1024 * 1024
+    current = await asyncio.to_thread(_validate_public_http_url, url)
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        raw = bytearray()
+        for _ in range(5):
+            async with client.stream("GET", current, headers={"User-Agent": "Mozilla/5.0 ePaperHub/1.0"}) as r:
+                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                    nxt = urljoin(current, r.headers["location"])
+                    current = await asyncio.to_thread(_validate_public_http_url, nxt)
+                    continue
+                r.raise_for_status()
+                raw.clear()
+                async for chunk in r.aiter_bytes():
+                    raw.extend(chunk)
+                    if len(raw) > max_bytes:
+                        raise ValueError("网页内容超过 10 MB 限制")
+                html = raw.decode(r.encoding or "utf-8", errors="replace")
+                break
+        else:
+            raise ValueError("重定向次数过多")
     extracted = trafilatura.extract(html, include_comments=False, include_tables=True) or ""
     if not extracted.strip():
         soup = BeautifulSoup(html, "html.parser")
         extracted = soup.get_text("\n", strip=True)
     soup = BeautifulSoup(html, "html.parser")
-    title = (soup.title.get_text(strip=True) if soup.title else url)[:48]
-    return convert_book_bytes(store, f"{title}.txt", extracted.encode("utf-8"))
+    title = (soup.title.get_text(strip=True) if soup.title else current)[:48]
+    return await asyncio.to_thread(convert_book_bytes, store, f"{title}.txt", extracted.encode("utf-8"))
 
 
 def list_books(store) -> List[Dict[str, Any]]:
@@ -209,21 +252,15 @@ def build_epf_font(store, filename: str, raw: bytes, sizes: Tuple[int, ...] = (1
             buf.extend(struct.pack("<I", cp))
         canvas = Image.new("L", (sz, sz), 255)
         draw = ImageDraw.Draw(canvas)
+        lut = [255 if i < 140 else 0 for i in range(256)]
         for cp in charset:
             draw.rectangle((0, 0, sz, sz), fill=255)
             try:
                 draw.text((0, 0), chr(cp), font=font, fill=0)
             except Exception:
                 pass
-            px = canvas.load()
-            for y in range(sz):
-                for bx in range(stride):
-                    byte = 0
-                    for bit in range(8):
-                        x = bx * 8 + bit
-                        if x < sz and px[x, y] < 140:
-                            byte |= (0x80 >> bit)
-                    buf.append(byte)
+            # C-accelerated 1-bit packing (MSB-first, 1 = ink black, zero-padded to stride)
+            buf.extend(canvas.point(lut, "1").tobytes())
         out_name = f"{slug}_{sz}.epf"
         (fdir / out_name).write_bytes(bytes(buf))
         built_files.append({"size": sz, "file": out_name, "bytes": len(buf)})
@@ -322,16 +359,11 @@ def convert_photo_bytes(store, filename: str, raw: bytes, dither: str = "atkinso
         bw = _dither_atkinson(img)
 
     # Pack into 5000-byte MSB-first EPD buffer (1=white, 0=black matching Waveshare EPD)
-    packed = bytearray(5000)
-    px = bw.load()
-    for y in range(200):
-        for x in range(200):
-            if px[x, y]:
-                packed[y * 25 + (x >> 3)] |= (0x80 >> (x & 7))
+    packed = bw.tobytes()
 
     epimg_path = pdir / f"{slug}.epimg"
     prev_path = pdir / f"{slug}.png"
-    epimg_path.write_bytes(bytes(packed))
+    epimg_path.write_bytes(packed)
     bw.save(prev_path)
 
     existing = list_photos(store)
@@ -426,7 +458,9 @@ def list_vocab_decks(store) -> List[Dict[str, Any]]:
 
 
 def add_vocab_word(store, word: str, meaning: str, phonetic: str = "", example: str = "", translation: str = "", deck: Optional[str] = None, source: str = "voice") -> Dict[str, Any]:
-    target_deck = deck or (store.get_setting("vocab") or {}).get("active_deck", "starter_ielts")
+    target_deck = deck or (store.get_setting("vocab") or {}).get("active_deck", "ielts")
+    if target_deck == "starter_ielts":
+        target_deck = "ielts"
     with store._conn() as conn:
         conn.execute(
             """
@@ -445,30 +479,50 @@ def add_vocab_word(store, word: str, meaning: str, phonetic: str = "", example: 
 
 def import_vocab_bytes(store, deck_name: str, filename: str, raw: bytes) -> int:
     text = raw.decode("utf-8-sig", errors="replace")
-    added = 0
+    rows = []
     if filename.lower().endswith(".json"):
         items = json.loads(text)
         for it in items:
             if it.get("word") and it.get("meaning"):
-                add_vocab_word(
-                    store, it["word"], it["meaning"],
-                    it.get("phonetic", ""), it.get("example", ""), it.get("translation", ""),
-                    deck=deck_name, source="import",
-                )
-                added += 1
+                rows.append((
+                    deck_name,
+                    str(it["word"]).strip(),
+                    str(it.get("phonetic", "")),
+                    str(it["meaning"]).strip(),
+                    str(it.get("example", "")),
+                    str(it.get("translation", "")),
+                    "import",
+                ))
     else:
         reader = csv.DictReader(io.StringIO(text))
         for row in reader:
-            w = row.get("word") or row.get("Word") or ""
-            m = row.get("meaning") or row.get("Meaning") or row.get("translation") or ""
+            w = (row.get("word") or row.get("Word") or "").strip()
+            m = (row.get("meaning") or row.get("Meaning") or row.get("translation") or "").strip()
             if w and m:
-                add_vocab_word(
-                    store, w, m,
-                    row.get("phonetic", ""), row.get("example", ""), row.get("zh_example", ""),
-                    deck=deck_name, source="import",
-                )
-                added += 1
-    return added
+                rows.append((
+                    deck_name,
+                    w,
+                    str(row.get("phonetic", "")),
+                    m,
+                    str(row.get("example", "")),
+                    str(row.get("zh_example", "")),
+                    "import",
+                ))
+    if rows:
+        with store._conn() as conn:
+            conn.executemany(
+                """
+                INSERT INTO vocab_words (deck, word, phonetic, meaning, example, translation, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(deck, word) DO UPDATE SET
+                    phonetic=COALESCE(NULLIF(excluded.phonetic,''), phonetic),
+                    meaning=excluded.meaning,
+                    example=COALESCE(NULLIF(excluded.example,''), example),
+                    translation=COALESCE(NULLIF(excluded.translation,''), translation)
+                """,
+                rows,
+            )
+    return len(rows)
 
 
 def review_vocab_word(store, word_id: int, known: bool) -> Dict[str, Any]:
@@ -700,20 +754,45 @@ async def download_all_standard_vocab(store) -> Dict[str, Any]:
     return {"ok": True, "decks": results, "total_words": count_vocab(store)}
 
 
+_WORD_AUDIO_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
 async def synthesize_word_pcm(store, word: str) -> Path:
     """Synthesize a word pronunciation to 16kHz 16-bit mono PCM via edge-tts + ffmpeg."""
-    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", word.lower())
-    out_path = store.data_dir / "vocab" / "audio" / f"{safe}.pcm"
+    clean = (word or "").strip()[:48]
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", clean.lower()) or "word"
+    audio_dir = store.data_dir / "vocab" / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    out_path = audio_dir / f"{safe}.pcm"
     if out_path.exists() and out_path.stat().st_size > 100:
         return out_path
-    import edge_tts
-    mp3_path = out_path.with_suffix(".mp3")
-    comm = edge_tts.Communicate(word, "en-US-JennyNeural")
-    await comm.save(str(mp3_path))
-    proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-y", "-i", str(mp3_path), "-ar", "16000", "-ac", "1", "-f", "s16le", str(out_path),
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-    )
-    await proc.communicate()
-    mp3_path.unlink(missing_ok=True)
-    return out_path
+    lock = _WORD_AUDIO_LOCKS.setdefault(safe, asyncio.Lock())
+    async with lock:
+        if out_path.exists() and out_path.stat().st_size > 100:
+            return out_path
+        import edge_tts
+        tmp_mp3 = audio_dir / f".{safe}.{os.getpid()}.mp3"
+        tmp_pcm = audio_dir / f".{safe}.{os.getpid()}.pcm"
+        try:
+            comm = edge_tts.Communicate(clean, "en-US-JennyNeural")
+            await comm.save(str(tmp_mp3))
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-y", "-i", str(tmp_mp3), "-ar", "16000", "-ac", "1", "-f", "s16le", str(tmp_pcm),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=15.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise RuntimeError("单词发音转码超时")
+            if tmp_pcm.exists() and tmp_pcm.stat().st_size > 0:
+                tmp_pcm.replace(out_path)
+        finally:
+            tmp_mp3.unlink(missing_ok=True)
+            tmp_pcm.unlink(missing_ok=True)
+        # Keep at most 200 cached PCM clips to bound SD-card usage.
+        pcms = sorted(audio_dir.glob("*.pcm"), key=lambda p: p.stat().st_mtime)
+        for stale in pcms[:-200]:
+            stale.unlink(missing_ok=True)
+        return out_path

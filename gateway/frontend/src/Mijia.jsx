@@ -95,7 +95,7 @@ export default memo(function Mijia() {
           </div>
         </div>
         <div id="mijia-qr-box" className="info-box hidden"></div>
-        <div id="mijia-table-wrap"></div>
+        <div id="mijia-table-wrap" className="scroll"></div>
       </div>
       <details className="card" onToggle={(e) => show(e.currentTarget.open)}>
         <summary>X4 开关权限</summary>

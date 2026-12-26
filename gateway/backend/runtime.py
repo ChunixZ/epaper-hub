@@ -1,6 +1,9 @@
 """Shared collectors and persistence for the internal worker."""
 
-from typing import Optional
+import secrets
+import time
+from collections import deque
+from typing import Dict, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Header, HTTPException, Request
@@ -25,6 +28,11 @@ voice_svc = VoicePipelineService(store, host_monitor, mijia_svc)
 scheduler = AsyncIOScheduler()
 
 
+_ADMIN_FAILS: Dict[str, deque] = {}
+_ADMIN_FAIL_WINDOW_SEC = 60.0
+_ADMIN_FAIL_LIMIT = 20
+
+
 def verify_device(request: Request, x_device_token: Optional[str] = Header(default=None),
                   x_device_id: str = Header(default="")):
     path = request.url.path
@@ -39,13 +47,33 @@ def verify_device(request: Request, x_device_token: Optional[str] = Header(defau
     sec = store.get_setting("security") or {}
     enforce = bool(sec.get("enforce_device_token", False))
     if expected:
-        if enforce and (not x_device_token or x_device_token != expected):
+        matches = bool(x_device_token) and secrets.compare_digest(x_device_token, expected)
+        if enforce and not matches:
             raise HTTPException(status_code=401, detail="Device token required")
-        if x_device_token and x_device_token != expected:
+        if x_device_token and not matches:
             raise HTTPException(status_code=401, detail="Invalid device token")
 
 
-def verify_admin(x_admin_password: Optional[str] = Header(default=None)):
-    if store.has_secret("admin_password_hash"):
-        if not x_admin_password or not store.verify_admin_password(x_admin_password):
-            raise HTTPException(status_code=401, detail="Admin authentication required")
+def verify_admin(request: Request = None, x_admin_password: Optional[str] = Header(default=None)):
+    if not store.has_secret("admin_password_hash"):
+        return
+    if not x_admin_password:
+        raise HTTPException(status_code=401, detail="Admin authentication required")
+    client_ip = (
+        (request.headers.get("x-forwarded-for", "").split(",")[0].strip() if request else "")
+        or (request.client.host if request and request.client else "local")
+    )
+    now = time.monotonic()
+    fails = _ADMIN_FAILS.setdefault(client_ip, deque())
+    while fails and now - fails[0] > _ADMIN_FAIL_WINDOW_SEC:
+        fails.popleft()
+    if len(fails) >= _ADMIN_FAIL_LIMIT:
+        raise HTTPException(status_code=429, detail="Too many failed authentication attempts")
+    if not store.verify_admin_password(x_admin_password):
+        fails.append(now)
+        if len(_ADMIN_FAILS) > 256:
+            stale = [k for k, v in _ADMIN_FAILS.items() if not v or now - v[-1] > _ADMIN_FAIL_WINDOW_SEC]
+            for k in stale:
+                _ADMIN_FAILS.pop(k, None)
+        raise HTTPException(status_code=401, detail="Admin authentication required")
+    fails.clear()

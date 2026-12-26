@@ -5,6 +5,12 @@ let STATE = {
   previewMode: '1', pvLang: 'zh', pvTopbar: true, pvNet: 'wifi', pvChg: false, pvDark: false, pvRot: 0,
 };
 
+function escHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -472,23 +478,36 @@ function renderPreview(mode, btn) {
 
 function renderHosts() {
   const wrap = document.getElementById('hosts-list');
-  wrap.innerHTML = STATE.hosts.map(h => {
+  wrap.textContent = '';
+  if (!STATE.hosts.length) {
+    wrap.innerHTML = '<div class="muted">暂无监控主机</div>';
+    return;
+  }
+  STATE.hosts.forEach(h => {
     const lv = h.live || {};
     const hasAlert = (lv.alerts || []).length > 0;
     const stats = lv.online
       ? `CPU ${lv.cpu_pct ?? '-'}% (${lv.temp_c ?? '-'}°C) · MEM ${lv.mem_pct ?? '-'}% · DSK ${lv.disk_pct ?? '-'}% · ↓${lv.net_rx_mbps ?? 0}M ↑${lv.net_tx_mbps ?? 0}M · Docker ${lv.docker_ok ?? '-'}/${lv.docker_total ?? '-'}`
       : `离线 / ${lv.error || '等待采集'}`;
-    return `<div class="row-card ${hasAlert ? 'alert' : ''}">
-      <div>
-        <div><strong>${h.name}</strong> (${h.ip}:${h.port}) <span class="muted">[${h.host_type} / ${h.auth_type}] ${h.show_on_epd ? '✓屏显' : ''}</span></div>
-        <div class="muted" style="margin-top:4px;">${stats}</div>
-      </div>
-      <div class="btn-group">
-        <button class="btn btn-sm" onclick='editHost(${JSON.stringify(h).replace(/'/g,"&#39;")})'>编辑</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteHost(${h.id})">删除</button>
-      </div>
-    </div>`;
-  }).join('') || '<div class="muted">暂无监控主机</div>';
+    const card = document.createElement('div');
+    card.className = 'row-card' + (hasAlert ? ' alert' : '');
+    const info = document.createElement('div');
+    info.innerHTML = `<div><strong>${escHtml(h.name)}</strong> (${escHtml(h.ip)}:${escHtml(h.port)}) <span class="muted">[${escHtml(h.host_type)} / ${escHtml(h.auth_type)}] ${h.show_on_epd ? '✓屏显' : ''}</span></div>
+      <div class="muted" style="margin-top:4px;">${escHtml(stats)}</div>`;
+    const btns = document.createElement('div');
+    btns.className = 'btn-group';
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn btn-sm';
+    editBtn.textContent = '编辑';
+    editBtn.addEventListener('click', () => editHost(h));
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn btn-sm btn-danger';
+    delBtn.textContent = '删除';
+    delBtn.addEventListener('click', () => deleteHost(h.id));
+    btns.append(editBtn, delBtn);
+    card.append(info, btns);
+    wrap.appendChild(card);
+  });
 }
 
 function toggleSecretInput() {
@@ -581,40 +600,81 @@ function renderMijia() {
     wrap.innerHTML = `<div class="info-box">尚未登录小米米家账号。点击右上角「扫码登录米家」，或在树莓派执行 <code>sudo docker exec -it epaper-hub python3 -m backend.collectors.mijia_collector</code> 完成扫码。</div>`;
     return;
   }
-  wrap.innerHTML = `<table>
-    <thead><tr><th>设备名</th><th>型号</th><th>状态</th><th>屏显(2C)</th><th>语音白名单</th><th>开关 / 亮度 / 色温</th></tr></thead>
-    <tbody>${devs.map(d => {
-      const canCtrl = d.controllable !== false;
-      const btnHtml = !canCtrl
-        ? `<span class="muted">不支持开关</span>`
-        : (!d.online
-            ? `<button class="btn btn-sm" onclick="controlMijia('${d.did}', {power:${d.on ? 'false' : 'true'}})" title="设备当前离线">${d.on ? '尝试关闭' : '尝试打开'}</button>`
-            : `<button class="btn btn-sm ${d.on ? 'btn-primary' : ''}" onclick="controlMijia('${d.did}', {power:${d.on ? 'false' : 'true'}})">${d.on ? '关闭' : '打开'}</button>`);
-      const briHtml = d.has_brightness
-        ? `<div style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;">
-            <span>☀️</span>
-            <input type="range" min="1" max="100" value="${d.brightness ?? 50}" style="width:92px;"
-              oninput="this.nextElementSibling.textContent=this.value+'%'"
-              onchange="controlMijia('${d.did}', {brightness:Number(this.value)})" />
-            <span style="min-width:34px;">${d.brightness ?? '--'}%</span>
-          </div>` : '';
-      const ctHtml = d.has_color_temp
-        ? `<div style="display:flex;align-items:center;gap:6px;margin-top:2px;font-size:12px;">
-            <span>🌡</span>
-            <input type="range" min="${d.ct_min || 2700}" max="${d.ct_max || 6500}" step="100" value="${d.color_temp ?? 4000}" style="width:92px;"
-              oninput="this.nextElementSibling.textContent=this.value+'K'"
-              onchange="controlMijia('${d.did}', {color_temp:Number(this.value)})" />
-            <span style="min-width:44px;">${d.color_temp ?? '--'}K</span>
-          </div>` : '';
-      return `<tr>
-      <td><strong>${d.name}</strong> <span class="muted" style="font-size:11px;">${d.online ? '🟢在线' : '⚪离线'}</span></td>
-      <td class="muted">${d.model || ''}${d.localip ? `<div style="font-size:11px;">IP: ${d.localip}</div>` : ''}</td>
-      <td>${d.summary || ''}</td>
-      <td><input type="checkbox" ${d.show_on_epd?'checked':''} onchange="updateMijiaPref('${d.did}','${d.name.replace(/'/g,'')}','${d.model||''}',this.checked,${!!d.allow_voice_control})" /></td>
-      <td><input type="checkbox" ${d.allow_voice_control?'checked':''} onchange="updateMijiaPref('${d.did}','${d.name.replace(/'/g,'')}','${d.model||''}',${!!d.show_on_epd},this.checked)" /></td>
-      <td>${btnHtml}${briHtml}${ctHtml}</td>
-    </tr>`;
-    }).join('')}</tbody></table>`;
+  wrap.textContent = '';
+  const table = document.createElement('table');
+  table.innerHTML = '<thead><tr><th>设备名</th><th>型号</th><th>状态</th><th>屏显(2C)</th><th>语音白名单</th><th>开关 / 亮度 / 色温</th></tr></thead>';
+  const tbody = document.createElement('tbody');
+  devs.forEach(d => {
+    const tr = document.createElement('tr');
+    const tdName = document.createElement('td');
+    tdName.innerHTML = `<strong>${escHtml(d.name)}</strong> <span class="muted" style="font-size:11px;">${d.online ? '🟢在线' : '⚪离线'}</span>`;
+    const tdModel = document.createElement('td');
+    tdModel.className = 'muted';
+    tdModel.innerHTML = `${escHtml(d.model || '')}${d.localip ? `<div style="font-size:11px;">IP: ${escHtml(d.localip)}</div>` : ''}`;
+    const tdSum = document.createElement('td');
+    tdSum.textContent = d.summary || '';
+
+    const tdEpd = document.createElement('td');
+    const cbEpd = document.createElement('input');
+    cbEpd.type = 'checkbox';
+    cbEpd.checked = !!d.show_on_epd;
+    cbEpd.setAttribute('aria-label', `${d.name} 屏显`);
+    cbEpd.addEventListener('change', () => updateMijiaPref(d.did, d.name, d.model || '', cbEpd.checked, !!d.allow_voice_control));
+    tdEpd.appendChild(cbEpd);
+
+    const tdVoice = document.createElement('td');
+    const cbVoice = document.createElement('input');
+    cbVoice.type = 'checkbox';
+    cbVoice.checked = !!d.allow_voice_control;
+    cbVoice.setAttribute('aria-label', `${d.name} 语音白名单`);
+    cbVoice.addEventListener('change', () => updateMijiaPref(d.did, d.name, d.model || '', !!d.show_on_epd, cbVoice.checked));
+    tdVoice.appendChild(cbVoice);
+
+    const tdCtrl = document.createElement('td');
+    const canCtrl = d.controllable !== false;
+    if (!canCtrl) {
+      const sp = document.createElement('span');
+      sp.className = 'muted';
+      sp.textContent = '不支持开关';
+      tdCtrl.appendChild(sp);
+    } else {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-sm' + (d.online && d.on ? ' btn-primary' : '');
+      if (!d.online) btn.title = '设备当前离线';
+      btn.textContent = !d.online ? (d.on ? '尝试关闭' : '尝试打开') : (d.on ? '关闭' : '打开');
+      btn.addEventListener('click', () => controlMijia(d.did, { power: !d.on }));
+      tdCtrl.appendChild(btn);
+    }
+    if (d.has_brightness) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;';
+      const lbl = document.createElement('span'); lbl.textContent = '☀️';
+      const val = document.createElement('span'); val.style.minWidth = '34px'; val.textContent = `${d.brightness ?? '--'}%`;
+      const rng = document.createElement('input');
+      rng.type = 'range'; rng.min = '1'; rng.max = '100'; rng.value = String(d.brightness ?? 50); rng.style.width = '92px';
+      rng.addEventListener('input', () => { val.textContent = rng.value + '%'; });
+      rng.addEventListener('change', () => controlMijia(d.did, { brightness: Number(rng.value) }));
+      row.append(lbl, rng, val);
+      tdCtrl.appendChild(row);
+    }
+    if (d.has_color_temp) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:2px;font-size:12px;';
+      const lbl = document.createElement('span'); lbl.textContent = '🌡';
+      const val = document.createElement('span'); val.style.minWidth = '44px'; val.textContent = `${d.color_temp ?? '--'}K`;
+      const rng = document.createElement('input');
+      rng.type = 'range'; rng.min = String(d.ct_min || 2700); rng.max = String(d.ct_max || 6500); rng.step = '100';
+      rng.value = String(d.color_temp ?? 4000); rng.style.width = '92px';
+      rng.addEventListener('input', () => { val.textContent = rng.value + 'K'; });
+      rng.addEventListener('change', () => controlMijia(d.did, { color_temp: Number(rng.value) }));
+      row.append(lbl, rng, val);
+      tdCtrl.appendChild(row);
+    }
+    tr.append(tdName, tdModel, tdSum, tdEpd, tdVoice, tdCtrl);
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  wrap.appendChild(table);
 }
 let _mijiaPollTimer = null;
 async function startMijiaQR() {
@@ -778,9 +838,22 @@ async function fetchAIModels() {
     const cur = getSelectedAIModel();
     const pick = (cur && list.includes(cur)) ? cur : (list[0] || cur);
     populateModelSelect(list, pick);
-    pills.innerHTML = list.slice(0, 12).map(m =>
-      `<button type="button" class="pill ${pick === m ? 'active' : ''}" onclick="pickAIModel('${m.replace(/'/g, '')}', this)">${m}</button>`
-    ).join('') + (list.length > 12 ? `<span class="muted" style="font-size:12px;align-self:center;">共 ${list.length} 个（上方下拉框可选全部）</span>` : '');
+    pills.textContent = '';
+    list.slice(0, 12).forEach(m => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pill' + (pick === m ? ' active' : '');
+      b.textContent = m;
+      b.addEventListener('click', () => pickAIModel(m, b));
+      pills.appendChild(b);
+    });
+    if (list.length > 12) {
+      const sp = document.createElement('span');
+      sp.className = 'muted';
+      sp.style.cssText = 'font-size:12px;align-self:center;';
+      sp.textContent = `共 ${list.length} 个（上方下拉框可选全部）`;
+      pills.appendChild(sp);
+    }
     toast(`已从 ${prov.toUpperCase()} 拉取 ${list.length} 个可用模型并填入下拉框`);
   } catch (e) {
     toast('拉取模型失败: ' + e.message);
@@ -928,7 +1001,11 @@ async function setActiveFont(id) {
   toast('已设为默认阅读字体');
   reloadAll();
 }
-async function deleteFont(id) { await api(`/api/admin/fonts/${id}`, { method: 'DELETE' }); reloadAll(); }
+async function deleteFont(id) {
+  if (!confirm('确认删除该自定义字体？')) return;
+  await api(`/api/admin/fonts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  reloadAll();
+}
 
 function renderVocab() {
   const db = document.getElementById('dict-count-badge');
@@ -1065,6 +1142,7 @@ async function savePhotoInterval(val) {
   const d = { ...(STATE.overview?.settings?.display || {}), photo_interval_min: mins };
   await api('/api/admin/settings/display', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ value: d }) });
   STATE.photoIntervalMin = mins;
+  if (STATE.overview?.settings) STATE.overview.settings.display = d;
   toast(mins ? `相框自动轮播已设为每 ${mins} 分钟（设备同步后生效）` : '相框已改为手动切换');
 }
 async function toggleStandbyPhoto(file) {
@@ -1134,7 +1212,11 @@ async function setStandby(file) {
   await api('/api/admin/settings/display', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ value: d }) });
   toast('已设为关机待机封面'); reloadAll();
 }
-async function deletePhoto(id) { await api(`/api/admin/photos/${id}`, { method: 'DELETE' }); reloadAll(); }
+async function deletePhoto(id) {
+  if (!confirm('确认删除这张照片？')) return;
+  await api(`/api/admin/photos/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  reloadAll();
+}
 
 function renderModesAndWeather() {
   const w = STATE.overview?.settings?.weather || {};
@@ -1223,9 +1305,21 @@ async function searchCity() {
   const q = document.getElementById('city-q').value.trim();
   if (!q) return;
   const res = await api('/api/admin/weather/search?q=' + encodeURIComponent(q));
-  document.getElementById('city-results').innerHTML = (res.results || []).map(c =>
-    `<button class="pill" onclick='pickCity(${JSON.stringify(c)})'>${c.name} (${c.admin1||c.country})</button>`
-  ).join('') || '<span class="muted">未找到城市</span>';
+  const box = document.getElementById('city-results');
+  box.textContent = '';
+  const items = res.results || [];
+  if (!items.length) {
+    box.innerHTML = '<span class="muted">未找到城市</span>';
+    return;
+  }
+  items.forEach(c => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill';
+    btn.textContent = `${c.name} (${c.admin1 || c.country || ''})`;
+    btn.addEventListener('click', () => pickCity(c));
+    box.appendChild(btn);
+  });
 }
 function pickCity(c) {
   document.getElementById('w-city').value = c.name;

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -19,7 +20,9 @@ class MijiaService:
         self._dev_cache: Dict[str, Any] = {}
         self._prev_by_did: Dict[str, Dict[str, Any]] = {}
         self._offline_streak: Dict[str, int] = {}
+        self._state_lock = threading.Lock()
         self._bg_refresh_task: Optional[asyncio.Task] = None
+        self._qr_task: Optional[asyncio.Task] = None
         self.logged_in: bool = self.auth_path.exists()
         self.last_error: str = ""
         self._api = None
@@ -61,7 +64,9 @@ class MijiaService:
                 buf = io.BytesIO()
                 img.save(buf, format="PNG")
                 self._qr_data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-                asyncio.create_task(self._poll_qr_login(api, login_data))
+                if self._qr_task and not self._qr_task.done():
+                    self._qr_task.cancel()
+                self._qr_task = asyncio.create_task(self._poll_qr_login(api, login_data))
                 return {
                     "status": "pending",
                     "qr_data_url": self._qr_data_url,
@@ -225,17 +230,37 @@ class MijiaService:
         api = self._api or self._load_api()
         if not api:
             return self.cache
+        raw_devs = None
         try:
             raw_devs = await asyncio.to_thread(api.get_devices_list)
+        except Exception as exc:
+            # Auto-retry once after reloading auth session on transient Mi Cloud error
+            try:
+                api2 = self._load_api()
+                if api2:
+                    raw_devs = await asyncio.to_thread(api2.get_devices_list)
+                    api = api2
+                else:
+                    self.last_error = str(exc)[:180]
+                    return self.cache
+            except Exception as retry_exc:
+                self.last_error = str(retry_exc or exc)[:180]
+                return self.cache
+
+        def _extract_locked(cur_api, dev):
+            with self._state_lock:
+                return self._extract_device_state(cur_api, dev)
+
+        try:
             prefs = self.store.get_mijia_prefs()
-            # Query whitelisted devices concurrently instead of serially (~4x faster!)
-            async def _fetch_one(d: Dict[str, Any]) -> Dict[str, Any]:
+            out: List[Dict[str, Any]] = []
+            for d in (raw_devs or []):
                 did = str(d.get("did", ""))
                 pref = prefs.get(did, {})
                 show = bool(pref.get("show_on_epd", False))
                 allow = bool(pref.get("allow_voice_control", False))
                 if show or allow:
-                    item = await asyncio.to_thread(self._extract_device_state, api, d)
+                    item = await asyncio.to_thread(_extract_locked, api, d)
                 else:
                     online = bool(d.get("isOnline", False))
                     item = {
@@ -252,24 +277,12 @@ class MijiaService:
                     }
                 item["show_on_epd"] = show
                 item["allow_voice_control"] = allow
-                return item
-
-            out = list(await asyncio.gather(*[_fetch_one(d) for d in (raw_devs or [])]))
+                out.append(item)
             # Fixed deterministic sort: online devices first, then sorted by name
             out.sort(key=lambda x: (not bool(x.get("online")), str(x.get("name") or "")))
             self.cache = out
             self.last_error = ""
         except Exception as exc:
-            # Auto-retry once after reloading auth session on transient Mi Cloud error
-            try:
-                api2 = self._load_api()
-                if api2:
-                    raw_devs = await asyncio.to_thread(api2.get_devices_list)
-                    if raw_devs is not None:
-                        self.last_error = ""
-                        return self.cache
-            except Exception:
-                pass
             self.last_error = str(exc)[:180]
         return self.cache
 

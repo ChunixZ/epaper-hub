@@ -3,15 +3,21 @@ import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 
 const publicMode = new URLSearchParams(location.search).get("public") === "1";
-async function request(path, body) {
+async function request(path, body, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const headers = { "Content-Type": "application/json" };
-  const r = await fetch("/api/" + path, {
-    signal: AbortSignal.timeout(12000),
-    ...(body ? { method: "POST", headers, body: JSON.stringify(body) } : {}),
-  });
-  if (r.status === 401) throw Error("需要登录或设备令牌无效");
-  if (!r.ok) throw Error("HTTP " + r.status);
-  return r.json();
+  try {
+    const r = await fetch("/api/" + path, {
+      signal: ctrl.signal,
+      ...(body ? { method: "POST", headers, body: JSON.stringify(body) } : {}),
+    });
+    if (r.status === 401) throw Error("需要登录或设备令牌无效");
+    if (!r.ok) throw Error("HTTP " + r.status);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 function Clock() {
   const [d, set] = useState(new Date());
@@ -78,8 +84,10 @@ function Kiosk() {
     return () => clearInterval(timer);
   }, []);
   async function toggle(d) {
+    if (d.controllable === false) return;
     try {
-      await request("admin/mijia/control", { did: d.did, power: !d.on });
+      const res = await request("admin/mijia/control", { did: d.did, power: !d.on });
+      if (res && res.ok === false) throw Error(res.error || "设备未响应");
       setTimeout(refresh, 400);
     } catch (e) {
       info("控制失败 · " + e.message);
@@ -92,7 +100,7 @@ function Kiosk() {
     if (!text) return;
     say("思考中…");
     try {
-      const result = await request("admin/ai/test", { text, need_audio: false });
+      const result = await request("admin/ai/test", { text, need_audio: false }, 60000);
       say([...(result.tool_actions || []), result.reply_text || "完成"].join("\n"));
       input.value = "";
       refresh();
@@ -136,11 +144,10 @@ function Kiosk() {
           <ThemePicker />
           <button
             className="btn"
-            onClick={() =>
-              document.fullscreenElement
-                ? document.exitFullscreen()
-                : document.documentElement.requestFullscreen()
-            }
+            onClick={() => {
+              if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+              else document.documentElement.requestFullscreen?.().catch(() => {});
+            }}
           >
             全屏
           </button>
@@ -197,18 +204,23 @@ function Kiosk() {
             </h2>
             <div className="dev-grid">
               {devices.length
-                ? devices.map((d) => (
-                    <button
-                      disabled={publicMode}
-                      key={d.did}
-                      className={"dev-card " + (d.on ? "on" : "")}
-                      onClick={publicMode ? undefined : () => toggle(d)}
-                    >
-                      <span className="dev-badge">{d.on ? "● 开启" : "○ 关闭"}</span>
-                      <strong>{d.name}</strong>
-                      <small>{d.summary}</small>
-                    </button>
-                  ))
+                ? devices.map((d) => {
+                    const readonly = publicMode || d.controllable === false;
+                    return (
+                      <button
+                        disabled={readonly}
+                        key={d.did}
+                        className={"dev-card " + (d.on ? "on" : "")}
+                        onClick={readonly ? undefined : () => toggle(d)}
+                      >
+                        <span className="dev-badge">
+                          {d.controllable === false ? "◎ 只读" : d.on ? "● 开启" : "○ 关闭"}
+                        </span>
+                        <strong>{d.name}</strong>
+                        <small>{d.summary}</small>
+                      </button>
+                    );
+                  })
                 : "请在管理后台登录米家并勾选设备"}
             </div>
             {!publicMode && (

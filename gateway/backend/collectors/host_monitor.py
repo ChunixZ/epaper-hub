@@ -31,9 +31,13 @@ def _fmt_uptime(seconds: float) -> str:
 
 
 async def _ping_ms(ip: str) -> Optional[float]:
+    target = (ip or "").strip()
+    if not target or target.startswith("-"):
+        return None
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            "ping", "-c", "1", "-W", "1", ip,
+            "ping", "-c", "1", "-W", "1", "--", target,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -42,6 +46,11 @@ async def _ping_ms(ip: str) -> Optional[float]:
             return None
         m = re.search(r"time[=<]([\d.]+)\s*ms", out.decode("utf-8", errors="ignore"))
         return round(float(m.group(1)), 1) if m else 0.5
+    except asyncio.TimeoutError:
+        if proc is not None:
+            proc.kill()
+            await proc.wait()
+        return None
     except Exception:
         return None
 
@@ -67,12 +76,22 @@ async def _query_local_docker() -> Tuple[Optional[int], Optional[int]]:
 async def _query_mihomo(url: str) -> Optional[str]:
     if not url:
         return None
+    from urllib.parse import urlparse
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
     try:
-        base = url.rstrip("/")
+        base = url.strip().rstrip("/")
         async with httpx.AsyncClient(timeout=2.5) as client:
-            r = await client.get(f"{base}/proxies")
-            if r.status_code == 200:
-                proxies = r.json().get("proxies", {})
+            async with client.stream("GET", f"{base}/proxies") as r:
+                if r.status_code != 200:
+                    return None
+                raw = bytearray()
+                async for chunk in r.aiter_bytes():
+                    raw.extend(chunk)
+                    if len(raw) > 512 * 1024:
+                        return None
+                proxies = json.loads(raw.decode("utf-8", errors="replace")).get("proxies", {})
                 for key in ("Proxy", "PROXY", "节点选择", "GLOBAL"):
                     if key in proxies and proxies[key].get("now"):
                         node = proxies[key]["now"]

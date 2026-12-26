@@ -1,9 +1,11 @@
+import asyncio
 import datetime
 import json
 import re
+import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import (
     APIRouter,
@@ -153,9 +155,10 @@ def _x4_snapshot(device_id: str = ""):
                 if h.get(key) is not None:
                     host[key] = h[key]
         host["name"] = str(h.get("name") or h.get("ip") or "Host")[:48]
-        banner = _build_host_alert_banner([{**h, "name": host["name"]}])
+        raw_visible = {**h, "name": host["name"]}
+        banner = _build_host_alert_banner([raw_visible])
         host["alert"] = bool(banner or h.get("alerts"))
-        hosts.append((host, banner))
+        hosts.append((host, raw_visible))
     hosts.sort(key=lambda item: not item[0]["alert"])
     note = config.get("note", "")
     menu = config.get("menu")
@@ -177,7 +180,7 @@ def _x4_snapshot(device_id: str = ""):
         },
         "host_total": len(hosts),
         "hosts": [h for h, _ in hosts[:24]],
-        "alert_banner": " · ".join(msg for _, msg in hosts[:2] if msg),
+        "alert_banner": _build_host_alert_banner([raw for _, raw in hosts]),
     }
 
 
@@ -199,7 +202,8 @@ async def device_render_screen(
     topbar: int = 1,
 ):
     snap = _build_kiosk_snapshot()
-    png = render_screen_png(
+    png = await asyncio.to_thread(
+        render_screen_png,
         snap,
         width=w,
         height=h,
@@ -278,12 +282,22 @@ async def device_dashboard_mijia():
 
 
 @router.post("/api/v1/dashboard/mijia/toggle", dependencies=[Depends(verify_device)])
-async def device_dashboard_mijia_toggle(body: Dict[str, Any]):
+async def device_dashboard_mijia_toggle(
+    body: Dict[str, Any],
+    x_device_token: Optional[str] = Header(default=None),
+):
+    expected = store.get_secret("device_token")
+    if not expected or not x_device_token or not secrets.compare_digest(x_device_token, expected):
+        raise HTTPException(status_code=403, detail="Device token required for Mi Home control")
     did = str(body.get("did") or "").strip()
     if not did:
         raise HTTPException(status_code=400, detail="Missing did")
+    prefs = store.get_mijia_prefs()
+    pref = prefs.get(did)
+    if not pref or not pref.get("show_on_epd"):
+        raise HTTPException(status_code=403, detail="Device not enabled for EPD control")
     return await mijia_svc.control_device(
-        did, power=bool(body.get("power", True)), enforce_whitelist=False
+        did, power=bool(body.get("power", True)), enforce_whitelist=False, exact_id=True
     )
 
 

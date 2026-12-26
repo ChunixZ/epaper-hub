@@ -28,27 +28,45 @@ class VoicePipelineService:
         expired = [k for k, (ts, _) in self._audio_cache.items() if now - ts > 180]
         for k in expired:
             self._audio_cache.pop(k, None)
+        if len(self._audio_cache) > 16:
+            oldest = sorted(self._audio_cache.items(), key=lambda kv: kv[1][0])[: len(self._audio_cache) - 16]
+            for k, _ in oldest:
+                self._audio_cache.pop(k, None)
 
     def get_audio_pcm(self, audio_id: str) -> Optional[bytes]:
         self._cleanup_cache()
         item = self._audio_cache.get(audio_id)
         return item[1] if item else None
 
+    @staticmethod
+    def _norm_url(url: str) -> str:
+        return (url or "").strip().rstrip("/")
+
     def _get_openai_client(self, api_key: Optional[str] = None, base_url: Optional[str] = None) -> AsyncOpenAI:
-        key = (api_key or "").strip() or self.store.get_secret("openai_api_key")
+        supplied_key = (api_key or "").strip()
+        supplied_url = self._norm_url(base_url or "")
+        stored_url = self._norm_url(self.store.get_secret("openai_base_url") or "https://api.openai.com/v1")
+        if supplied_url and not supplied_key and supplied_url != stored_url:
+            raise ValueError("更换接口地址时请同时提供 API Key")
+        key = supplied_key or self.store.get_secret("openai_api_key")
         if not key:
             raise RuntimeError("请先在树莓派管理后台「AI 语音」页面配置 OpenAI API Key")
-        url = (base_url or "").strip() or self.store.get_secret("openai_base_url") or "https://api.openai.com/v1"
+        url = supplied_url or stored_url
         return AsyncOpenAI(api_key=key, base_url=url, timeout=30.0)
 
     def _get_chat_client(self, provider: Optional[str] = None, api_key: Optional[str] = None, base_url: Optional[str] = None) -> Tuple[str, AsyncOpenAI]:
         ai_cfg = self.store.get_setting("ai") or {}
         prov = (provider or ai_cfg.get("provider") or "openai").strip().lower()
         if prov == "deepseek":
-            key = (api_key or "").strip() or self.store.get_secret("deepseek_api_key")
+            supplied_key = (api_key or "").strip()
+            supplied_url = self._norm_url(base_url or "")
+            stored_url = self._norm_url(self.store.get_secret("deepseek_base_url") or "https://api.deepseek.com/v1")
+            if supplied_url and not supplied_key and supplied_url != stored_url:
+                raise ValueError("更换接口地址时请同时提供 API Key")
+            key = supplied_key or self.store.get_secret("deepseek_api_key")
             if not key:
                 raise RuntimeError("请先在树莓派管理后台「AI 语音」页面配置 DeepSeek API Key")
-            url = (base_url or "").strip() or self.store.get_secret("deepseek_base_url") or "https://api.deepseek.com/v1"
+            url = supplied_url or stored_url
             return "deepseek", AsyncOpenAI(api_key=key, base_url=url, timeout=30.0)
         return "openai", self._get_openai_client(api_key=api_key, base_url=base_url)
 
@@ -59,7 +77,10 @@ class VoicePipelineService:
         base_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         prov, client = self._get_chat_client(provider=provider, api_key=api_key, base_url=base_url)
-        res = await client.models.list()
+        try:
+            res = await client.models.list()
+        finally:
+            await client.close()
         raw_ids = sorted({m.id for m in (res.data or []) if getattr(m, "id", "")})
         skip_prefixes = ("text-embedding", "whisper", "tts-", "dall-e", "omni-moderation", "text-moderation", "babbage", "davinci", "gpt-image", "sora", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "gpt-audio", "gpt-realtime")
         chat_ids = [mid for mid in raw_ids if not mid.lower().startswith(skip_prefixes)] or raw_ids
@@ -216,9 +237,12 @@ class VoicePipelineService:
             pcm_path = Path(td) / "out.pcm"
             if engine == "openai-tts":
                 client = self._get_openai_client()
-                voice = ai_cfg.get("openai_tts_voice", "alloy")
-                resp = await client.audio.speech.create(model="gpt-4o-mini-tts", voice=voice, input=spoken, response_format="mp3")
-                mp3_path.write_bytes(resp.content)
+                try:
+                    voice = ai_cfg.get("openai_tts_voice", "alloy")
+                    resp = await client.audio.speech.create(model="gpt-4o-mini-tts", voice=voice, input=spoken, response_format="mp3")
+                    mp3_path.write_bytes(resp.content)
+                finally:
+                    await client.close()
             else:
                 voice = ai_cfg.get("tts_voice", "zh-CN-XiaoxiaoNeural")
                 comm = edge_tts.Communicate(spoken, voice)
@@ -227,7 +251,12 @@ class VoicePipelineService:
                 "ffmpeg", "-y", "-i", str(mp3_path), "-ar", "16000", "-ac", "1", "-f", "s16le", str(pcm_path),
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
-            await proc.communicate()
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise RuntimeError("TTS 音频转码超时")
             return pcm_path.read_bytes(), mp3_path.read_bytes()
 
     async def ask_text(self, user_text: str, need_audio: bool = True, model_override: Optional[str] = None) -> Dict[str, Any]:
@@ -255,50 +284,53 @@ class VoicePipelineService:
         tool_receipts: List[str] = []
         prompt_tokens, completion_tokens = 0, 0
 
-        for _ in range(3):
-            is_reasoning = model.startswith(("gpt-5", "o1", "o3", "o4"))
-            use_tools = enable_tools and not model.startswith("chatgpt-") and model != "deepseek-reasoner"
-            kwargs: Dict[str, Any] = {"model": model, "messages": messages}
-            if is_reasoning:
-                kwargs["max_completion_tokens"] = 260
-            else:
-                kwargs["max_tokens"] = 260
-            if use_tools:
-                kwargs["tools"] = self._tool_definitions()
-                kwargs["tool_choice"] = "auto"
-            try:
-                resp = await client.chat.completions.create(**kwargs)
-            except Exception as exc:
-                err_s = str(exc).lower()
-                if use_tools and ("tool" in err_s or "function" in err_s or "unsupported" in err_s):
-                    kwargs.pop("tools", None)
-                    kwargs.pop("tool_choice", None)
-                    resp = await client.chat.completions.create(**kwargs)
-                elif "max_tokens" in err_s and "max_tokens" in kwargs:
-                    kwargs.pop("max_tokens", None)
+        try:
+            for _ in range(3):
+                is_reasoning = model.startswith(("gpt-5", "o1", "o3", "o4"))
+                use_tools = enable_tools and not model.startswith("chatgpt-") and model != "deepseek-reasoner"
+                kwargs: Dict[str, Any] = {"model": model, "messages": messages}
+                if is_reasoning:
                     kwargs["max_completion_tokens"] = 260
-                    resp = await client.chat.completions.create(**kwargs)
                 else:
-                    raise
-            if resp.usage:
-                prompt_tokens += int(resp.usage.prompt_tokens or 0)
-                completion_tokens += int(resp.usage.completion_tokens or 0)
-            msg = resp.choices[0].message
-            if msg.tool_calls:
-                messages.append(msg.model_dump())
-                for tc in msg.tool_calls:
-                    try:
-                        args = json.loads(tc.function.arguments or "{}")
-                    except Exception:
-                        args = {}
-                    out_json, receipt = await self._run_tool(tc.function.name, args)
-                    tool_receipts.append(receipt)
-                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": out_json})
-                continue
-            reply = (msg.content or "").strip()
-            break
-        else:
-            reply = "已完成操作。"
+                    kwargs["max_tokens"] = 260
+                if use_tools:
+                    kwargs["tools"] = self._tool_definitions()
+                    kwargs["tool_choice"] = "auto"
+                try:
+                    resp = await client.chat.completions.create(**kwargs)
+                except Exception as exc:
+                    err_s = str(exc).lower()
+                    if use_tools and ("tool" in err_s or "function" in err_s or "unsupported" in err_s):
+                        kwargs.pop("tools", None)
+                        kwargs.pop("tool_choice", None)
+                        resp = await client.chat.completions.create(**kwargs)
+                    elif "max_tokens" in err_s and "max_tokens" in kwargs:
+                        kwargs.pop("max_tokens", None)
+                        kwargs["max_completion_tokens"] = 260
+                        resp = await client.chat.completions.create(**kwargs)
+                    else:
+                        raise
+                if resp.usage:
+                    prompt_tokens += int(resp.usage.prompt_tokens or 0)
+                    completion_tokens += int(resp.usage.completion_tokens or 0)
+                msg = resp.choices[0].message
+                if msg.tool_calls:
+                    messages.append(msg.model_dump())
+                    for tc in msg.tool_calls:
+                        try:
+                            args = json.loads(tc.function.arguments or "{}")
+                        except Exception:
+                            args = {}
+                        out_json, receipt = await self._run_tool(tc.function.name, args)
+                        tool_receipts.append(receipt)
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "content": out_json})
+                    continue
+                reply = (msg.content or "").strip()
+                break
+            else:
+                reply = "已完成操作。"
+        finally:
+            await client.close()
 
         # Dynamic rough cost estimate by provider & model tier
         if prov == "deepseek":
@@ -321,6 +353,7 @@ class VoicePipelineService:
             pcm, _ = await self.tts_to_pcm_and_mp3(reply)
             audio_id = secrets.token_hex(8)
             self._audio_cache[audio_id] = (time.time(), pcm)
+            self._cleanup_cache()
             audio_bytes = len(pcm)
 
         return {
@@ -347,7 +380,12 @@ class VoicePipelineService:
                     "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(dst),
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                 )
-                await proc.communicate()
+                try:
+                    await asyncio.wait_for(proc.communicate(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+                    return wav_bytes
                 if dst.exists() and dst.stat().st_size > 100:
                     return dst.read_bytes()
         except Exception:
@@ -375,10 +413,13 @@ class VoicePipelineService:
         else:
             try:
                 client = self._get_openai_client()
-                bio = io.BytesIO(clean_wav)
-                bio.name = "audio.wav"
-                tr = await client.audio.transcriptions.create(model=stt_model, file=bio, language="zh")
-                user_text = (getattr(tr, "text", "") or "").strip()
+                try:
+                    bio = io.BytesIO(clean_wav)
+                    bio.name = "audio.wav"
+                    tr = await client.audio.transcriptions.create(model=stt_model, file=bio, language="zh")
+                    user_text = (getattr(tr, "text", "") or "").strip()
+                finally:
+                    await client.close()
             except Exception:
                 # Auto-fallback to free keyless Google STT if proxy (e.g. 8317) doesn't support /audio/transcriptions
                 user_text = await asyncio.to_thread(self._stt_free_google_sync, clean_wav)

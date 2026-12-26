@@ -94,10 +94,15 @@ async def admin_overview():
     }
 
 
+ALLOWED_SETTING_KEYS = frozenset({"weather", "refresh", "ai", "display", "modes", "vocab"})
+
+
 @router.put("/api/admin/settings/{key}", dependencies=[Depends(verify_admin)])
 async def admin_update_setting(key: str, body: Dict[str, Any]):
     if key.startswith("x4_dashboard:") or key in ("x4_power_ids", "x4_frame"):
         raise HTTPException(422, "请使用 X4 看板配置接口")
+    if key not in ALLOWED_SETTING_KEYS:
+        raise HTTPException(400, f"不允许修改受保护配置项: {key}")
     store.set_setting(key, body.get("value", body))
     if key == "weather":
         await weather_svc.refresh()
@@ -131,7 +136,13 @@ async def admin_update_secrets(body: SecretsUpdateIn):
     if body.device_token is not None and body.device_token.strip():
         store.set_secret("device_token", body.device_token.strip())
     if body.admin_password is not None:
-        store.set_admin_password(body.admin_password.strip())
+        pw = body.admin_password.strip()
+        if pw == "":
+            if store.has_active_x4_keys() or bool(store.get_setting("x4_power_ids")):
+                raise HTTPException(409, "已启用 X4 独立密钥或开关控制，请先撤销后再清除管理员密码")
+        elif not (6 <= len(pw) <= 128):
+            raise HTTPException(422, "管理员密码长度需在 6 至 128 位之间")
+        store.set_admin_password(pw)
     return {"ok": True}
 
 
@@ -170,12 +181,23 @@ async def admin_delete_host(host_id: int):
 
 @router.post("/api/admin/hosts/test", dependencies=[Depends(verify_admin)])
 async def admin_test_host(body: Dict[str, Any]):
-    # Allow testing an unsaved host or an existing host_id (filling saved secret if blank)
-    if body.get("id") and not body.get("secret"):
-        saved = store.get_host(int(body["id"]), include_secret=True)
+    # Allow testing an unsaved host or an existing host_id (filling saved secret only when
+    # the connection target matches the persisted host so stored secrets cannot be exfiltrated).
+    payload = dict(body)
+    if payload.get("id") and not payload.get("secret"):
+        saved = store.get_host(int(payload["id"]), include_secret=True)
         if saved:
-            body["secret"] = saved.get("secret", "")
-    res = await collect_host(body)
+            same_target = (
+                str(payload.get("ip", saved.get("ip", ""))).strip() == str(saved.get("ip", "")).strip()
+                and int(payload.get("port") or saved.get("port") or 22) == int(saved.get("port") or 22)
+                and str(payload.get("username", saved.get("username", ""))).strip() == str(saved.get("username", "")).strip()
+                and str(payload.get("auth_type", saved.get("auth_type", "password"))).strip() == str(saved.get("auth_type", "password")).strip()
+                and str(payload.get("host_type", saved.get("host_type", "ssh_linux"))).strip() == str(saved.get("host_type", "ssh_linux")).strip()
+            )
+            if not same_target:
+                raise HTTPException(400, "修改主机地址、端口或用户名后需重新填写认证凭据")
+            payload["secret"] = saved.get("secret", "")
+    res = await collect_host(payload)
     return res
 
 

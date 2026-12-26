@@ -1,3 +1,4 @@
+import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -6,20 +7,31 @@ from fastapi.responses import Response
 from backend.runtime import store, verify_admin, verify_device, voice_svc
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+MAX_WAV_BYTES = 8 * 1024 * 1024
 
 
 @router.post("/api/v1/voice/ask", dependencies=[Depends(verify_device)])
 async def device_voice_ask(request: Request, model: Optional[str] = None):
-    wav_bytes = await request.body()
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > MAX_WAV_BYTES:
+        raise HTTPException(status_code=413, detail="Audio payload too large")
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > MAX_WAV_BYTES:
+            raise HTTPException(status_code=413, detail="Audio payload too large")
+    wav_bytes = bytes(chunks)
     if len(wav_bytes) < 64:
         raise HTTPException(status_code=400, detail="Audio payload too small")
     try:
         return await voice_svc.ask_wav(wav_bytes, model_override=model)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("voice/ask failed")
+        raise HTTPException(status_code=500, detail="Voice request failed")
 
 
-@router.get("/api/v1/voice/audio/{audio_id}")
+@router.get("/api/v1/voice/audio/{audio_id}", dependencies=[Depends(verify_device)])
 async def device_voice_audio(audio_id: str):
     pcm = voice_svc.get_audio_pcm(audio_id)
     if not pcm:
@@ -35,8 +47,11 @@ async def admin_list_ai_models(body: Dict[str, Any]):
             api_key=body.get("api_key"),
             base_url=body.get("base_url"),
         )
-    except Exception as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("admin/ai/models failed")
+        raise HTTPException(status_code=400, detail="Failed to fetch models")
 
 
 @router.post("/api/admin/ai/test", dependencies=[Depends(verify_admin)])
@@ -44,8 +59,9 @@ async def admin_ai_test(body: Dict[str, Any]):
     text = (body.get("text") or "你好，介绍一下你自己").strip()
     try:
         return await voice_svc.ask_text(text, need_audio=bool(body.get("need_audio", False)))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("admin/ai/test failed")
+        raise HTTPException(status_code=500, detail="AI request failed")
 
 
 @router.post("/api/admin/tts/preview", dependencies=[Depends(verify_admin)])
@@ -73,8 +89,9 @@ async def admin_voice_ask_text(body: Dict[str, Any]):
         res = await voice_svc.ask_text(text, need_audio=False, model_override=model_ov)
         res["assistant_text"] = res.get("reply_text", "")
         return res
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("admin/voice/ask_text failed")
+        raise HTTPException(status_code=500, detail="AI request failed")
 
 
 @router.post("/api/admin/voice/reset", dependencies=[Depends(verify_admin)])
