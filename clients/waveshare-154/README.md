@@ -29,3 +29,9 @@ python3 -m esptool --chip esp32s3 -b 460800 write_flash \
 ```
 
 后续可在网关 Web 管理页发布 `epaper_hub_v1.bin`，经 Wi-Fi 或 iPhone 蓝牙中转更新。[网关运维说明](../../gateway/README.md)
+
+## 本机回归测试
+
+v0.9.26 新增默认 1 小时的[定时状态上报](../../docs/products/ios/status-reporting.md)。通过 App 微雪详情配置，设备使用已保存的 Wi-Fi 自醒上报，自动锁屏及 App 锁屏保留此能力；实体组合键关机和低电量保护不安排唤醒。X4 不增加该功能。需要升级配套网关和固件后生效。
+
+在仓库根目录运行 `sh clients/waveshare-154/tests/host.sh`。需要支持 AddressSanitizer 和 UndefinedBehaviorSanitizer 的 C11 编译器，可通过 `CC=clang` 指定。摘要测试在 macOS 使用 CommonCrypto，Linux 需要 OpenSSL 开发库。测试在临时目录模拟存储卡和字体缓存，无需连接开发板。[测试范围与实机验收](../../docs/research/firmware-review.md#微雪-154)

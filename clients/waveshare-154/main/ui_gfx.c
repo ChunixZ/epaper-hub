@@ -126,21 +126,62 @@ static void draw_seg_digit(uint8_t *fb, int x, int y, int w, int h, int t, int d
     if (m & 0x40) draw_round_bar(fb, x + 1, mid, w - 2, t, black);
 }
 
-void gfx_draw_giant_clock(uint8_t *fb, int cy_top, const char *hhmm) {
-    // 4 digits (36x62, stroke=8) + colon (16px) = 178px -> dead-centered at x=11 (11px margins)
-    const int dw = 36, dh = 62, t = 8;
-    int x = 11;
-    for (int i = 0; hhmm && hhmm[i]; i++) {
-        char c = hhmm[i];
-        if (c >= '0' && c <= '9') {
-            draw_seg_digit(fb, x, cy_top, dw, dh, t, c - '0', true);
-            x += dw + 6;
-        } else if (c == ':') {
-            draw_round_bar(fb, x + 2, cy_top + 16, 8, 8, true);
-            draw_round_bar(fb, x + 2, cy_top + 38, 8, 8, true);
-            x += 16;
-        }
+enum {
+    CLOCK_DIGIT_W = 36,
+    CLOCK_DIGIT_H = 64,
+    CLOCK_STROKE = 8,
+    CLOCK_VBAR_INSET = 6,
+    CLOCK_CENTER_GAP = 2,
+    CLOCK_DIGIT_GAP = 6,
+    CLOCK_COLON_GAP = 8,
+    CLOCK_COLON_W = 8,
+};
+
+static void draw_clock_hbar(uint8_t *fb, int x, int y) {
+    for (int row = 0; row < CLOCK_STROKE; row++) {
+        int inset = row < CLOCK_STROKE / 2 ? 6 - row : row - 1;
+        gfx_hline(fb, x + inset, y + row, CLOCK_DIGIT_W - 2 * inset, true);
     }
+}
+
+static void draw_clock_vbar(uint8_t *fb, int x, int y, bool right) {
+    const int height = (CLOCK_DIGIT_H - CLOCK_CENTER_GAP) / 2 - CLOCK_VBAR_INSET;
+    for (int row = 0; row < height; row++) {
+        int edge = row < height / 2 ? row : height - 1 - row;
+        int width = edge + 2 < CLOCK_STROKE ? edge + 2 : CLOCK_STROKE;
+        gfx_hline(fb, x + (right ? CLOCK_DIGIT_W - width : 0), y + row, width, true);
+    }
+}
+
+static void draw_clock_digit(uint8_t *fb, int x, int y, char digit) {
+    if (digit < '0' || digit > '9') return;
+    uint8_t segments = SEG7[digit - '0'];
+    const int middle = CLOCK_DIGIT_H / 2 - CLOCK_STROKE / 2;
+    const int bottom = CLOCK_DIGIT_H - CLOCK_STROKE;
+    const int lower_vbar = (CLOCK_DIGIT_H + CLOCK_CENTER_GAP) / 2;
+    // Bevel the segment ends so a white gap stays visible at each joint.
+    if (segments & 0x01) draw_clock_hbar(fb, x, y);
+    if (segments & 0x02) draw_clock_vbar(fb, x, y + CLOCK_VBAR_INSET, true);
+    if (segments & 0x04) draw_clock_vbar(fb, x, y + lower_vbar, true);
+    if (segments & 0x08) draw_clock_hbar(fb, x, y + bottom);
+    if (segments & 0x10) draw_clock_vbar(fb, x, y + lower_vbar, false);
+    if (segments & 0x20) draw_clock_vbar(fb, x, y + CLOCK_VBAR_INSET, false);
+    if (segments & 0x40) draw_clock_hbar(fb, x, y + middle);
+}
+
+void gfx_draw_giant_clock(uint8_t *fb, int cy_top, const char *hhmm) {
+    if (!hhmm || strlen(hhmm) != 5 || hhmm[2] != ':') return;
+    const int width = 4 * CLOCK_DIGIT_W + 2 * CLOCK_DIGIT_GAP + 2 * CLOCK_COLON_GAP + CLOCK_COLON_W;
+    int x = (EPD_WIDTH - width) / 2;
+    draw_clock_digit(fb, x, cy_top, hhmm[0]);
+    x += CLOCK_DIGIT_W + CLOCK_DIGIT_GAP;
+    draw_clock_digit(fb, x, cy_top, hhmm[1]);
+    x += CLOCK_DIGIT_W + CLOCK_COLON_GAP;
+    gfx_rect(fb, x, cy_top + 16, CLOCK_COLON_W, CLOCK_COLON_W, true, true);
+    gfx_rect(fb, x, cy_top + 40, CLOCK_COLON_W, CLOCK_COLON_W, true, true);
+    x += CLOCK_COLON_W + CLOCK_COLON_GAP;
+    draw_clock_digit(fb, x, cy_top, hhmm[3]);
+    draw_clock_digit(fb, x + CLOCK_DIGIT_W + CLOCK_DIGIT_GAP, cy_top, hhmm[4]);
 }
 
 int gfx_med_digits_width(const char *str) {
@@ -513,7 +554,7 @@ bool gfx_load_epf_font(const char *path) {
     if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "EPF1", 4) != 0) { fclose(f); return false; }
     if (fread(&sz, 2, 1, f) != 1 || fread(&stride, 2, 1, f) != 1 ||
         fread(&cnt, 4, 1, f) != 1 || fread(&rsv, 4, 1, f) != 1) { fclose(f); return false; }
-    if (cnt == 0 || cnt > 30000 || sz == 0 || sz > 32 || stride == 0 || stride > 4) { fclose(f); return false; }
+    if (cnt == 0 || cnt > 30000 || sz == 0 || sz > 32 || stride < (sz + 7) / 8 || stride > 4) { fclose(f); return false; }
     s_epf_index = (uint32_t *)heap_caps_malloc(cnt * sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_epf_index) s_epf_index = (uint32_t *)malloc(cnt * sizeof(uint32_t));
     if (!s_epf_index || fread(s_epf_index, sizeof(uint32_t), cnt, f) != cnt) {
@@ -581,6 +622,8 @@ size_t gfx_text_utf8_box(uint8_t *fb, int x, int y, int max_w, int max_h, const 
     if (!utf8) return 0;
     bool have_epf = (s_epf_glyphs != NULL || s_epf != NULL) && (s_epf_index != NULL);
     int cjk_sz = have_epf ? s_epf_size : (int)s_pref_font_px;
+    // Small status rows must fit even with a 20/24 px reading font.
+    if (max_h >= 16 && cjk_sz > max_h) cjk_sz = 16;
     int asc_scale = (cjk_sz >= 24) ? 3 : ((cjk_sz >= 16) ? 2 : 1);
     int asc_w = (asc_scale == 3) ? 16 : ((asc_scale == 2) ? 11 : 6);
     int line_h = cjk_sz + 4;
@@ -625,7 +668,13 @@ size_t gfx_text_utf8_box(uint8_t *fb, int x, int y, int max_w, int max_h, const 
                         for (int gy = 0; gy < s_epf_size; gy++) {
                             for (int gx = 0; gx < s_epf_size; gx++) {
                                 if (bmp[gy * s_epf_stride + (gx >> 3)] & (0x80 >> (gx & 7))) {
-                                    gfx_pixel(fb, cx + gx, cy + gy, black);
+                                    // Map ink into the smaller cell without dropping single-pixel strokes.
+                                    int dx = gx, dy = gy;
+                                    if (cjk_sz != s_epf_size) {
+                                        dx = gx * cjk_sz / s_epf_size;
+                                        dy = gy * cjk_sz / s_epf_size;
+                                    }
+                                    gfx_pixel(fb, cx + dx, cy + dy, black);
                                 }
                             }
                         }

@@ -10,3 +10,4 @@ bool bsp_epd_flush_partial(const uint8_t *fb_5000);
 // Wait for any active refresh to finish, send SSD1681 deep-sleep (0x10 0x01), then cut EPD power.
 void bsp_epd_shutdown(void);
 bool bsp_epd_has_rtc_prev_frame(void);
+bool bsp_epd_frame_matches(const uint8_t *fb_5000);

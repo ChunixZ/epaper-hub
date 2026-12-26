@@ -1,4 +1,6 @@
 #include "ble_bridge.h"
+#include "ble_transfer.h"
+#include "asset_store.h"
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
@@ -48,6 +50,8 @@ static const ble_uuid128_t UUID_CHR_RX =
 #define FT_STATUS_RSP     0x25
 #define FT_CMD_ACK        0x26
 #define FT_REMOTE_CMD     0x27
+#define FT_GET_READING    0x28
+#define FT_READING_RSP    0x29
 
 #define EV_SYNCED_BIT     BIT0
 #define EV_READY_BIT      BIT1
@@ -67,6 +71,7 @@ static uint16_t s_next_req_id = 1;
 // Active HTTP response target (protected by s_mu)
 static volatile uint16_t s_cur_req_id = 0;
 static int s_rsp_status = 0;
+static ble_transfer_t s_response;
 static size_t s_rsp_expected_len = 0;
 static uint8_t *s_rsp_buf = NULL;
 static size_t s_rsp_cap = 0;
@@ -76,18 +81,19 @@ static char s_sd_io_buf[4096];
 
 // Reverse-push buffers (iPhone -> ESP32)
 static uint8_t s_photo_buf[5000];
-static size_t s_photo_pos = 0;
+static ble_transfer_t s_photo;
 static bool s_photo_standby = false;
-static volatile bool s_photo_ready = false;
+static bool s_photo_ready = false;
 
-static ble_pushed_cfg_t s_pushed_cfg;
-static volatile bool s_cfg_ready = false;
+static config_slot_t s_config;
 
 static ble_remote_cmd_t s_remote_cmd;
 static bool s_remote_cmd_ready = false;
 static portMUX_TYPE remote_mux = portMUX_INITIALIZER_UNLOCKED;
 
-static char s_status_json[460] = "{}";
+static ble_reading_t s_reading;
+static char s_status_json[BLE_STATUS_CAP] = "{}";
+static char s_status_core[192] = "{}";
 
 static void ble_start_advertising(void);
 
@@ -127,10 +133,62 @@ static bool ble_send_frame(uint8_t ftype, uint16_t req_id, uint16_t seq, const u
     return false;
 }
 
+static bool send_status_frame(uint16_t id, uint16_t seq, const uint8_t *data, uint16_t size) {
+    return ble_send_frame(FT_STATUS_RSP, id, seq, data, size);
+}
+
+static void send_config_ack(uint16_t id, bool ok, const char *phase) {
+    char ack[88];
+    int n = snprintf(ack, sizeof(ack), "{\"ok\":%s,\"cmd\":\"cfg\",\"phase\":\"%s\"}",
+                     ok ? "true" : "false", phase);
+    if (n > 0 && n < (int)sizeof(ack)) ble_send_frame(FT_CMD_ACK, id, 0, (const uint8_t *)ack, n);
+}
+
+static bool read_config_string(cJSON *root, const char *key, char *dest, size_t cap) {
+    cJSON *field = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!field) return true;
+    const char *value = cJSON_GetStringValue(field);
+    if (!value || strlen(value) >= cap) return false;
+    strcpy(dest, value);
+    return true;
+}
+
+static bool decode_config(ble_pushed_cfg_t *cfg, const uint8_t *payload, size_t len) {
+    char buf[360];
+    if (!len || len >= sizeof(buf) || memchr(payload, 0, len)) return false;
+    memcpy(buf, payload, len);
+    buf[len] = 0;
+    if (strstr(buf, "\\u0000")) return false;
+    cJSON *root = cJSON_ParseWithOpts(buf, NULL, true);
+    bool valid = cJSON_IsObject(root) &&
+        read_config_string(root, "act", cfg->action, sizeof(cfg->action)) &&
+        read_config_string(root, "ssid", cfg->ssid, sizeof(cfg->ssid)) &&
+        read_config_string(root, "pass", cfg->password, sizeof(cfg->password)) &&
+        read_config_string(root, "gw", cfg->gateway_url, sizeof(cfg->gateway_url)) &&
+        read_config_string(root, "tok", cfg->device_token, sizeof(cfg->device_token));
+    cfg->has_ssid = cfg->ssid[0] != 0;
+    cfg->has_gw = cfg->gateway_url[0] != 0;
+    cfg->has_pass = cJSON_GetObjectItemCaseSensitive(root, "pass") != NULL;
+    cfg->has_tok = cJSON_GetObjectItemCaseSensitive(root, "tok") != NULL;
+    cJSON *mode = cJSON_GetObjectItemCaseSensitive(root, "nmod");
+    if (mode) {
+        valid = valid && cJSON_IsNumber(mode) && mode->valuedouble == mode->valueint &&
+                mode->valueint >= 0 && mode->valueint <= 2;
+        cfg->net_mode = mode->valueint;
+    }
+    cJSON_Delete(root);
+    if (!valid || (cfg->has_pass && !cfg->has_ssid)) return false;
+    if (!strcmp(cfg->action, "delete") || !strcmp(cfg->action, "prioritize"))
+        return cfg->has_ssid && !cfg->has_pass && !cfg->has_gw && !cfg->has_tok && cfg->net_mode < 0;
+    return (!cfg->action[0] || !strcmp(cfg->action, "upsert")) &&
+           (cfg->has_ssid || cfg->has_gw || cfg->has_tok || cfg->net_mode >= 0);
+}
+
 static void handle_rx_frame(const uint8_t *data, uint16_t total_len) {
     if (total_len < 8 || data[0] != FRAME_MAGIC) return;
     uint8_t ftype = data[1];
     uint16_t req_id = (uint16_t)data[2] | ((uint16_t)data[3] << 8);
+    uint16_t seq = (uint16_t)data[4] | ((uint16_t)data[5] << 8);
     uint16_t plen = (uint16_t)data[6] | ((uint16_t)data[7] << 8);
     if ((uint32_t)plen + 8U > (uint32_t)total_len) return;
     const uint8_t *payload = data + 8;
@@ -144,23 +202,29 @@ static void handle_rx_frame(const uint8_t *data, uint16_t total_len) {
                 memcpy(tmp, payload, cl);
                 tmp[cl] = 0;
                 cJSON *r = cJSON_Parse(tmp);
-                if (r) {
-                    s_rsp_status = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(r, "s"));
-                    s_rsp_expected_len = (size_t)cJSON_GetNumberValue(cJSON_GetObjectItem(r, "len"));
-                    cJSON_Delete(r);
+                cJSON *status = cJSON_GetObjectItem(r, "s");
+                cJSON *length = cJSON_GetObjectItem(r, "len");
+                if (!s_rsp_status && cJSON_IsNumber(status) && cJSON_IsNumber(length) &&
+                    length->valueint >= 0 && (!s_rsp_buf || (size_t)length->valueint <= s_rsp_cap)) {
+                    s_rsp_status = status->valueint;
+                    s_rsp_expected_len = (size_t)length->valueint;
+                    transfer_begin(&s_response, req_id, s_rsp_expected_len);
+                } else {
+                    xEventGroupSetBits(s_ev, EV_RSP_ERR_BIT);
                 }
+                cJSON_Delete(r);
             } else if (ftype == FT_RSP_BODY) {
-                if (s_rsp_file) {
-                    fwrite(payload, 1, plen, s_rsp_file);
-                    s_rsp_written += plen;
-                } else if (s_rsp_buf && s_rsp_written < s_rsp_cap) {
-                    size_t avail = s_rsp_cap - s_rsp_written;
-                    size_t cp = (plen < avail) ? plen : avail;
-                    memcpy(s_rsp_buf + s_rsp_written, payload, cp);
-                    s_rsp_written += cp;
+                if (!transfer_chunk(&s_response, req_id, seq, plen) ||
+                    (s_rsp_file && fwrite(payload, 1, plen, s_rsp_file) != plen)) {
+                    s_response.active = false;
+                    xEventGroupSetBits(s_ev, EV_RSP_ERR_BIT);
+                } else {
+                    if (s_rsp_buf) memcpy(s_rsp_buf + s_rsp_written, payload, plen);
+                    if (s_rsp_file || s_rsp_buf) s_rsp_written += plen;
                 }
             } else if (ftype == FT_RSP_END) {
-                xEventGroupSetBits(s_ev, EV_RSP_DONE_BIT);
+                bool complete = transfer_end(&s_response, req_id, seq);
+                xEventGroupSetBits(s_ev, complete ? EV_RSP_DONE_BIT : EV_RSP_ERR_BIT);
             } else if (ftype == FT_RSP_ERR) {
                 xEventGroupSetBits(s_ev, EV_RSP_ERR_BIT);
             }
@@ -169,68 +233,58 @@ static void handle_rx_frame(const uint8_t *data, uint16_t total_len) {
         return;
     }
 
-    if (ftype == FT_PUSH_PHOTO_BEG) {
-        s_photo_pos = 0;
-        s_photo_standby = false;
-        s_photo_ready = false;
-        if (plen > 0) {
-            char tmp[128];
-            size_t cl = (plen < sizeof(tmp) - 1) ? plen : sizeof(tmp) - 1;
-            memcpy(tmp, payload, cl);
-            tmp[cl] = 0;
-            cJSON *r = cJSON_Parse(tmp);
-            if (r) {
+    if (ftype == FT_PUSH_PHOTO_BEG || ftype == FT_PUSH_PHOTO_DAT || ftype == FT_PUSH_PHOTO_END) {
+        bool rejected = false;
+        if (xSemaphoreTake(s_mu, pdMS_TO_TICKS(100)) != pdTRUE) return;
+        if (ftype == FT_PUSH_PHOTO_BEG) {
+            if (s_photo_ready) {
+                rejected = true;
+            } else {
+                char tmp[128];
+                size_t cl = plen < sizeof(tmp) - 1 ? plen : sizeof(tmp) - 1;
+                memcpy(tmp, payload, cl);
+                tmp[cl] = 0;
+                cJSON *r = cJSON_Parse(tmp);
                 cJSON *sb = cJSON_GetObjectItem(r, "standby");
-                s_photo_standby = (cJSON_IsTrue(sb) || (cJSON_IsNumber(sb) && sb->valueint != 0));
+                s_photo_standby = cJSON_IsTrue(sb) || (cJSON_IsNumber(sb) && sb->valueint != 0);
                 cJSON_Delete(r);
+                transfer_begin(&s_photo, req_id, sizeof(s_photo_buf));
             }
-        }
-    } else if (ftype == FT_PUSH_PHOTO_DAT) {
-        if (s_photo_pos < sizeof(s_photo_buf)) {
-            size_t avail = sizeof(s_photo_buf) - s_photo_pos;
-            size_t cp = (plen < avail) ? plen : avail;
-            memcpy(s_photo_buf + s_photo_pos, payload, cp);
-            s_photo_pos += cp;
-        }
-    } else if (ftype == FT_PUSH_PHOTO_END) {
-        if (s_photo_pos == sizeof(s_photo_buf)) {
+        } else if (ftype == FT_PUSH_PHOTO_DAT) {
+            size_t offset = sizeof(s_photo_buf) - s_photo.remaining;
+            if (transfer_chunk(&s_photo, req_id, seq, plen)) memcpy(s_photo_buf + offset, payload, plen);
+        } else if (transfer_end(&s_photo, req_id, seq)) {
             s_photo_ready = true;
-            const char *ack = "{\"ok\":true,\"cmd\":\"photo\"}";
-            ble_send_frame(FT_CMD_ACK, req_id, 0, (const uint8_t *)ack, (uint16_t)strlen(ack));
-            ESP_LOGI(TAG, "Received 5000B BLE photo push (standby=%d)", (int)s_photo_standby);
         } else {
-            const char *ack = "{\"ok\":false,\"cmd\":\"photo\"}";
-            ble_send_frame(FT_CMD_ACK, req_id, 0, (const uint8_t *)ack, (uint16_t)strlen(ack));
+            rejected = true;
         }
+        xSemaphoreGive(s_mu);
+        if (rejected) ble_bridge_ack_photo(req_id, false);
     } else if (ftype == FT_PUSH_CFG) {
-        static char cfg_tmp[360];
-        size_t cl = (plen < sizeof(cfg_tmp) - 1) ? plen : sizeof(cfg_tmp) - 1;
-        memcpy(cfg_tmp, payload, cl);
-        cfg_tmp[cl] = 0;
-        cJSON *r = cJSON_Parse(cfg_tmp);
-        if (r) {
-            memset(&s_pushed_cfg, 0, sizeof(s_pushed_cfg));
-            s_pushed_cfg.net_mode = -1;
-            const char *a = cJSON_GetStringValue(cJSON_GetObjectItem(r, "act"));
-            const char *s = cJSON_GetStringValue(cJSON_GetObjectItem(r, "ssid"));
-            const char *p = cJSON_GetStringValue(cJSON_GetObjectItem(r, "pass"));
-            const char *g = cJSON_GetStringValue(cJSON_GetObjectItem(r, "gw"));
-            const char *t = cJSON_GetStringValue(cJSON_GetObjectItem(r, "tok"));
-            cJSON *nm = cJSON_GetObjectItem(r, "nmod");
-            if (a && a[0]) strncpy(s_pushed_cfg.action, a, sizeof(s_pushed_cfg.action) - 1);
-            if (s && s[0]) { strncpy(s_pushed_cfg.ssid, s, sizeof(s_pushed_cfg.ssid) - 1); s_pushed_cfg.has_ssid = true; }
-            if (p) { strncpy(s_pushed_cfg.password, p, sizeof(s_pushed_cfg.password) - 1); s_pushed_cfg.has_pass = true; }
-            if (g && g[0]) { strncpy(s_pushed_cfg.gateway_url, g, sizeof(s_pushed_cfg.gateway_url) - 1); s_pushed_cfg.has_gw = true; }
-            if (t) { strncpy(s_pushed_cfg.device_token, t, sizeof(s_pushed_cfg.device_token) - 1); s_pushed_cfg.has_tok = true; }
-            if (cJSON_IsNumber(nm)) s_pushed_cfg.net_mode = nm->valueint;
-            cJSON_Delete(r);
-            s_cfg_ready = true;
-            const char *ack = "{\"ok\":true,\"cmd\":\"cfg\"}";
-            ble_send_frame(FT_CMD_ACK, req_id, 0, (const uint8_t *)ack, (uint16_t)strlen(ack));
-            ESP_LOGI(TAG, "Received BLE Wi-Fi/Gateway config push (act=%s)", s_pushed_cfg.action[0] ? s_pushed_cfg.action : "upsert");
+        ble_pushed_cfg_t request = {.request_id = req_id, .net_mode = -1};
+        if (!decode_config(&request, payload, plen)) {
+            send_config_ack(req_id, false, "invalid");
+            return;
         }
+        portENTER_CRITICAL(&remote_mux);
+        bool accepted = config_offer(&s_config, &request);
+        portEXIT_CRITICAL(&remote_mux);
+        send_config_ack(req_id, accepted, accepted ? "received" : "busy");
     } else if (ftype == FT_GET_STATUS) {
-        ble_send_frame(FT_STATUS_RSP, req_id, 0, (const uint8_t *)s_status_json, (uint16_t)strlen(s_status_json));
+        // Only the NimBLE host task uses these copies. Never block on notify under the lock.
+        static char json[sizeof(s_status_json)], core[sizeof(s_status_core)];
+        portENTER_CRITICAL(&remote_mux);
+        strcpy(json, s_status_json);
+        strcpy(core, s_status_core);
+        portEXIT_CRITICAL(&remote_mux);
+        if (!send_status(req_id, s_mtu, plen == 1 && payload[0] == 1, json, core, send_status_frame)) {
+            ESP_LOGW(TAG, "Status reply failed, mtu=%u", (unsigned)s_mtu);
+        }
+    } else if (ftype == FT_GET_READING && plen == 0) {
+        portENTER_CRITICAL(&remote_mux);
+        ble_reading_t reading = s_reading;
+        portEXIT_CRITICAL(&remote_mux);
+        ble_send_frame(FT_READING_RSP, req_id, 0, reading.bytes, reading.len);
     } else if (ftype == FT_REMOTE_CMD) {
         static char rcmd_tmp[360];
         size_t cl = (plen < sizeof(rcmd_tmp) - 1) ? plen : sizeof(rcmd_tmp) - 1;
@@ -326,8 +380,11 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             }
             break;
         case BLE_GAP_EVENT_DISCONNECT:
+            s_photo.active = false;
             portENTER_CRITICAL(&remote_mux);
             s_remote_cmd_ready = false;
+            if (s_config.running) s_config.disconnected = true;
+            else s_config = (config_slot_t){0};
             portEXIT_CRITICAL(&remote_mux);
             ESP_LOGI(TAG, "BLE disconnected (reason=%d)", event->disconnect.reason);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -471,10 +528,20 @@ bool ble_bridge_is_ready(void) {
     return s_started && (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) && s_tx_subscribed;
 }
 
-void ble_bridge_set_status_snapshot(const char *status_json) {
-    if (!status_json) return;
-    strncpy(s_status_json, status_json, sizeof(s_status_json) - 1);
-    s_status_json[sizeof(s_status_json) - 1] = 0;
+void ble_bridge_set_reading(const char *id, long pos, long total, size_t used) {
+    ble_reading_t reading = reading_snapshot(id, pos, total, used);
+    portENTER_CRITICAL(&remote_mux);
+    s_reading = reading;
+    portEXIT_CRITICAL(&remote_mux);
+}
+
+void ble_bridge_set_status_snapshot(const char *status_json, const char *core_json) {
+    if (!core_json || strlen(core_json) >= sizeof(s_status_core)) return;
+    if (!status_json || strlen(status_json) >= sizeof(s_status_json)) status_json = core_json;
+    portENTER_CRITICAL(&remote_mux);
+    strcpy(s_status_core, core_json);
+    strcpy(s_status_json, status_json);
+    portEXIT_CRITICAL(&remote_mux);
 }
 
 bool ble_bridge_http_request_ex(const char *method, const char *path, const char *content_type,
@@ -498,6 +565,7 @@ bool ble_bridge_http_request_ex(const char *method, const char *path, const char
     xSemaphoreTake(s_mu, portMAX_DELAY);
     s_cur_req_id = rid;
     s_rsp_status = 0;
+    s_response = (ble_transfer_t){0};
     s_rsp_expected_len = 0;
     s_rsp_buf = out_buf;
     s_rsp_cap = out_buf ? (out_cap > 0 ? out_cap : 0) : 0;
@@ -549,7 +617,7 @@ bool ble_bridge_http_request_ex(const char *method, const char *path, const char
                 }
             }
             if (b & EV_RSP_DONE_BIT) {
-                ok = (s_rsp_status == 200);
+                ok = !(b & EV_RSP_ERR_BIT) && s_rsp_status == 200;
                 break;
             }
             if (b & EV_RSP_ERR_BIT) {
@@ -567,10 +635,7 @@ bool ble_bridge_http_request_ex(const char *method, const char *path, const char
     s_rsp_file = NULL;
     xSemaphoreGive(s_mu);
 
-    if (fp) {
-        fflush(fp);
-        fclose(fp);
-    }
+    if (fp && !asset_close(fp)) ok = false;
     if (out_len_actual) *out_len_actual = got;
     return ok;
 }
@@ -583,19 +648,36 @@ bool ble_bridge_http_request(const char *method, const char *path, const char *c
                                       out_buf, out_cap, out_len_actual, dst_file, timeout_ms, NULL, NULL);
 }
 
-bool ble_bridge_take_pushed_photo(uint8_t *out_5000, bool *set_standby_out) {
-    if (!s_photo_ready) return false;
-    if (out_5000) memcpy(out_5000, s_photo_buf, sizeof(s_photo_buf));
-    if (set_standby_out) *set_standby_out = s_photo_standby;
-    s_photo_ready = false;
-    return true;
+bool ble_bridge_take_pushed_photo(uint8_t *out_5000, bool *set_standby_out, uint16_t *request_id) {
+    if (!s_mu || xSemaphoreTake(s_mu, 0) != pdTRUE) return false;
+    bool ready = s_photo_ready;
+    if (ready) {
+        memcpy(out_5000, s_photo_buf, sizeof(s_photo_buf));
+        *set_standby_out = s_photo_standby;
+        *request_id = s_photo.id;
+        s_photo_ready = false;
+    }
+    xSemaphoreGive(s_mu);
+    return ready;
+}
+
+void ble_bridge_ack_photo(uint16_t request_id, bool ok) {
+    const char *ack = ok ? "{\"ok\":true,\"cmd\":\"photo\"}" : "{\"ok\":false,\"cmd\":\"photo\"}";
+    ble_send_frame(FT_CMD_ACK, request_id, 0, (const uint8_t *)ack, (uint16_t)strlen(ack));
 }
 
 bool ble_bridge_take_pushed_cfg(ble_pushed_cfg_t *out_cfg) {
-    if (!s_cfg_ready) return false;
-    if (out_cfg) memcpy(out_cfg, &s_pushed_cfg, sizeof(s_pushed_cfg));
-    s_cfg_ready = false;
-    return true;
+    portENTER_CRITICAL(&remote_mux);
+    bool ready = config_take(&s_config, out_cfg);
+    portEXIT_CRITICAL(&remote_mux);
+    return ready;
+}
+
+void ble_bridge_cfg_result(uint16_t id, bool ok, const char *phase, bool final) {
+    portENTER_CRITICAL(&remote_mux);
+    bool send = config_reply(&s_config, id, final);
+    portEXIT_CRITICAL(&remote_mux);
+    if (send) send_config_ack(id, ok, phase);
 }
 
 bool ble_bridge_take_remote_cmd(ble_remote_cmd_t *out_cmd) {
@@ -612,4 +694,18 @@ void ble_bridge_ack_remote(uint16_t request_id, bool ok, const char *phase) {
     snprintf(ack, sizeof(ack), "{\"ok\":%s,\"cmd\":\"remote\",\"phase\":\"%s\"}",
              ok ? "true" : "false", phase);
     ble_send_frame(FT_CMD_ACK, request_id, 0, (const uint8_t *)ack, (uint16_t)strlen(ack));
+}
+
+void ble_bridge_report_ota(uint16_t request_id, const char *phase, int pct, const char *error) {
+    // Only firmware-defined error codes, never remote text.
+    if (!error) error = "";
+    if (error[strspn(error, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_")]) error = "UPDATE FAILED";
+    char ack[144];
+    int n = snprintf(ack, sizeof(ack),
+                     "{\"ok\":%s,\"cmd\":\"ota\",\"phase\":\"%s\",\"pct\":%d,\"reason\":\"%s\"}",
+                     *error ? "false" : "true", phase, pct, error);
+    if (n <= 0 || n >= (int)sizeof(ack) ||
+        !ble_send_frame(FT_CMD_ACK, request_id, 0, (const uint8_t *)ack, n)) {
+        ESP_LOGW(TAG, "OTA reply failed: %s", phase);
+    }
 }

@@ -3,18 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct {
-    char action[16]; // "", "upsert", "delete", "prioritize"
-    char ssid[33];
-    char password[65];
-    char gateway_url[96];
-    char device_token[48];
-    bool has_ssid;
-    bool has_pass;
-    bool has_gw;
-    bool has_tok;
-    int  net_mode; // -1 if unchanged, else 0/1/2
-} ble_pushed_cfg_t;
+#include "config_request.h"
 
 // Initialize NimBLE peripheral & start advertising "ePaperHub" with our 128-bit GATT service UUID.
 // Safe to call multiple times.
@@ -30,7 +19,8 @@ void ble_bridge_stop(void);
 bool ble_bridge_is_ready(void);
 
 // Update telemetry snapshot returned to iPhone on GET_STATUS (0x24).
-void ble_bridge_set_status_snapshot(const char *status_json);
+void ble_bridge_set_status_snapshot(const char *status_json, const char *core_json);
+void ble_bridge_set_reading(const char *id, long pos, long total, size_t used);
 
 typedef void (*ble_rx_progress_cb_t)(size_t received, size_t total);
 
@@ -50,7 +40,8 @@ bool ble_bridge_http_request_ex(const char *method, const char *path, const char
 
 // Check if iPhone pushed a 5000-byte 1-bit 200x200 photo directly over BLE.
 // Copies into out_5000 if ready and clears the pending flag.
-bool ble_bridge_take_pushed_photo(uint8_t *out_5000, bool *set_standby_out);
+bool ble_bridge_take_pushed_photo(uint8_t *out_5000, bool *set_standby_out, uint16_t *request_id);
+void ble_bridge_ack_photo(uint16_t request_id, bool ok);
 
 typedef struct {
     uint16_t request_id;
@@ -64,7 +55,9 @@ typedef struct {
 
 // Check if iPhone pushed new Wi-Fi / Gateway configuration over BLE.
 bool ble_bridge_take_pushed_cfg(ble_pushed_cfg_t *out_cfg);
+void ble_bridge_cfg_result(uint16_t id, bool ok, const char *phase, bool final);
 
 // Check if iPhone sent a reverse remote command (lock / switch mode / desktop sticky note).
 bool ble_bridge_take_remote_cmd(ble_remote_cmd_t *out_cmd);
 void ble_bridge_ack_remote(uint16_t request_id, bool ok, const char *phase);
+void ble_bridge_report_ota(uint16_t request_id, const char *phase, int pct, const char *error);

@@ -38,7 +38,7 @@ typedef struct {
 } app_net_cfg_t;
 
 void net_cfg_load(app_net_cfg_t *cfg);
-void net_cfg_save(const app_net_cfg_t *cfg);
+bool net_cfg_save(const app_net_cfg_t *cfg);
 bool net_cfg_wifi_upsert(app_net_cfg_t *cfg, const char *ssid, const char *password, bool update_pass, bool make_primary);
 bool net_cfg_wifi_remove(app_net_cfg_t *cfg, const char *ssid);
 bool net_cfg_wifi_prioritize(app_net_cfg_t *cfg, const char *ssid);
@@ -49,8 +49,9 @@ void wifi_disconnect(void);
 bool wifi_last_link_ok(void);
 int8_t wifi_last_rssi(void);
 bool ble_is_connected(void);
-void wifi_reset_ble_fastpath(void);
-void wifi_set_allow_ble_fallback(bool allow);
+void wifi_retry_now(void);
+void wifi_network_changed(void);
+bool wifi_connect_for_sync(const app_net_cfg_t *cfg, bool manual, char *health, size_t capacity);
 
 // Start SoftAP Captive Portal ("ePaper-Setup") for mobile Wi-Fi/Gateway configuration
 void wifi_start_portal_blocking(app_net_cfg_t *cfg, int duration_sec);

@@ -184,6 +184,10 @@ bool bsp_epd_has_rtc_prev_frame(void) {
     return s_rtc_fb_magic == RTC_FB_MAGIC;
 }
 
+bool bsp_epd_frame_matches(const uint8_t *fb_5000) {
+    return bsp_epd_has_rtc_prev_frame() && memcmp(s_rtc_prev_fb, fb_5000, EPD_BUF_SIZE) == 0;
+}
+
 static bool epd_enter_partial_mode(void) {
     // Exact Waveshare V1 official EPD_Init_Partial() + restore Gate/RAM window after HW reset!
     if (!epd_reset() || !epd_set_lut(WF_PARTIAL_1IN54)) return false;
