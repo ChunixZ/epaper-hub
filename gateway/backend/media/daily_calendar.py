@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
+
+from backend.media.epd_utils import load_cjk_font, pack_1bit_epimg
 
 # Standard 1900-2100 Chinese Lunar Calendar bit-packed table (201 years)
 # Bits 0..3: leap month (0=none); Bits 4..15: 12 months (1=30d, 0=29d); Bit 16: leap month days (1=30d, 0=29d)
@@ -150,35 +152,9 @@ def solar_to_lunar(dt: datetime.date) -> Dict[str, Any]:
     }
 
 
-def _pick_font(size: int) -> ImageFont.FreeTypeFont:
-    candidates = [
-        "/data/fonts/lxgw-neoxihei.ttf",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-    ]
-    for p in candidates:
-        if Path(p).exists():
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                continue
-    return ImageFont.load_default()
-
-
-def _pack_1bit_epimg(img_1bit: Image.Image) -> bytes:
-    # Waveshare 200x200 1-bit EPD: bit=1 white, bit=0 black, MSB first, 25 bytes/row
-    bw = img_1bit.convert("1")
-    pix = bw.load()
-    out = bytearray(5000)
-    for y in range(200):
-        for x in range(200):
-            if pix[x, y] != 0:
-                out[y * 25 + (x >> 3)] |= (0x80 >> (x & 7))
-    return bytes(out)
-
-
-def render_daily_calendar_image(dt: datetime.date) -> Tuple[Image.Image, Dict[str, Any]]:
+def render_daily_calendar_image(
+    dt: datetime.date, data_dir: Optional[Path] = None
+) -> Tuple[Image.Image, Dict[str, Any]]:
     lunar = solar_to_lunar(dt)
     seed = int(hashlib.md5(dt.isoformat().encode()).hexdigest()[:8], 16)
     good = GOOD_LIST[seed % len(GOOD_LIST)]
@@ -189,10 +165,10 @@ def render_daily_calendar_image(dt: datetime.date) -> Tuple[Image.Image, Dict[st
     img = Image.new("L", (200, 200), 255)
     draw = ImageDraw.Draw(img)
 
-    f_hdr = _pick_font(14)
-    f_big = _pick_font(76)
-    f_mid = _pick_font(14)
-    f_sm = _pick_font(12)
+    f_hdr = load_cjk_font(14, data_dir)
+    f_big = load_cjk_font(76, data_dir)
+    f_mid = load_cjk_font(14, data_dir)
+    f_sm = load_cjk_font(12, data_dir)
 
     # 1. Crisp tear-off calendar top bar (solid black, 30px) + twin binder rings
     draw.rectangle((0, 0, 199, 30), fill=0)
@@ -261,8 +237,8 @@ def ensure_daily_calendar(store, force: bool = False) -> Dict[str, Any]:
         except Exception:
             pass
 
-    bw, meta = render_daily_calendar_image(today)
-    ep_bytes = _pack_1bit_epimg(bw)
+    bw, meta = render_daily_calendar_image(today, data_dir=store.data_dir)
+    ep_bytes = pack_1bit_epimg(bw)
     tmp_ep = epimg_path.with_suffix(".epimg.tmp")
     tmp_ep.write_bytes(ep_bytes)
     tmp_ep.replace(epimg_path)
@@ -286,10 +262,10 @@ def generate_morning_brief(store, weather: Optional[Dict[str, Any]] = None, host
 
     img = Image.new("L", (200, 200), 255)
     draw = ImageDraw.Draw(img)
-    f_hdr = _pick_font(14)
-    f_big = _pick_font(22)
-    f_md = _pick_font(13)
-    f_sm = _pick_font(12)
+    f_hdr = load_cjk_font(14, store.data_dir)
+    f_big = load_cjk_font(22, store.data_dir)
+    f_md = load_cjk_font(13, store.data_dir)
+    f_sm = load_cjk_font(12, store.data_dir)
 
     draw.rectangle((0, 0, 199, 26), fill=0)
     draw.text((8, 5), f"早报 {today.month:02d}/{today.day:02d} {wd}", fill=255, font=f_hdr)
@@ -330,7 +306,7 @@ def generate_morning_brief(store, weather: Optional[Dict[str, Any]] = None, host
     draw.rectangle((0, 0, 199, 199), outline=0, width=2)
 
     bw = img.point(lambda p: 255 if p > 150 else 0, mode="1")
-    ep_bytes = _pack_1bit_epimg(bw)
+    ep_bytes = pack_1bit_epimg(bw)
     pdir = store.data_dir / "photos"
     pdir.mkdir(parents=True, exist_ok=True)
     ep_p = pdir / "morning_brief.epimg"

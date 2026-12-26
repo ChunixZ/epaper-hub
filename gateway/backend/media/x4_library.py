@@ -117,6 +117,9 @@ def download_path(store, book_id):
         if not zipfile.is_zipfile(pending):
             raise ValueError("Conversion failed")
         pending.replace(target)
+        for stale in folder.glob("x4-*.epub"):
+            if stale != target:
+                stale.unlink(missing_ok=True)
     finally:
         pending.unlink(missing_ok=True)
     return target

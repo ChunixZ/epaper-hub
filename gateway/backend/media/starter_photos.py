@@ -3,44 +3,15 @@
 import json
 import math
 import time
-from pathlib import Path
 from typing import Any, Dict, List
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
-FONT_CANDIDATES = [
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-]
+from backend.media.epd_utils import load_cjk_font, pack_1bit_epimg
 
 
-def _load_font(size: int) -> ImageFont.FreeTypeFont:
-    for p in FONT_CANDIDATES:
-        if Path(p).exists():
-            try:
-                return ImageFont.truetype(p, size, layout_engine=ImageFont.Layout.BASIC)
-            except Exception:
-                pass
-    return ImageFont.load_default()
-
-
-def _pack_1bit(bw: Image.Image) -> bytes:
-    """Pack 200x200 1-bit PIL image into 5000-byte MSB-first EPD buffer (1=white, 0=black)."""
-    bw = bw.convert("1")
-    packed = bytearray(5000)
-    px = bw.load()
-    for y in range(200):
-        for x in range(200):
-            if px[x, y]:
-                packed[y * 25 + (x >> 3)] |= (0x80 >> (x & 7))
-    return bytes(packed)
-
-
-def _stipple_fill(draw: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, y1: int, step: int = 3) -> None:
-    for y in range(y0, y1, step):
-        off = (y // step) % 2
-        for x in range(x0 + off * (step // 2), x1, step):
-            draw.point((x, y), fill=0)
+def _load_font(size: int):
+    return load_cjk_font(size, basic_layout=True)
 
 
 def _draw_shan_shui() -> Image.Image:
@@ -310,142 +281,6 @@ def _draw_fuji_wave() -> Image.Image:
     return img
 
 
-def _draw_cyber_city() -> Image.Image:
-    """10. Crisp pixel night skyline with glowing windows."""
-    img = Image.new("1", (200, 200), 0)
-    d = ImageDraw.Draw(img)
-    # Full moon & stars
-    d.ellipse((142, 18, 174, 50), fill=1)
-    for sx, sy in [(20, 20), (48, 34), (82, 18), (112, 30), (30, 56), (96, 52)]:
-        d.rectangle((sx, sy, sx + 1, sy + 1), fill=1)
-    # Skyscrapers (white outlines & lit window grids)
-    buildings = [
-        (6, 92, 34, 162), (38, 66, 72, 162), (76, 46, 110, 162),
-        (114, 80, 146, 162), (150, 58, 192, 162),
-    ]
-    for x0, y0, x1, y1 in buildings:
-        d.rectangle((x0, y0, x1, y1), fill=0, outline=1, width=2)
-        for wy in range(y0 + 8, y1 - 8, 10):
-            for wx in range(x0 + 6, x1 - 6, 8):
-                if (wx * 3 + wy * 7) % 5 != 0:
-                    d.rectangle((wx, wy, wx + 3, wy + 5), fill=1)
-    # Antenna spire
-    d.line((93, 24, 93, 46), fill=1, width=2)
-    # Horizon water reflection
-    d.line((0, 164, 199, 164), fill=1, width=2)
-    for ry, gap in [(170, 8), (176, 14), (183, 18), (190, 24)]:
-        for rx in range(8, 190, gap + 12):
-            d.line((rx, ry, rx + gap, ry), fill=1, width=1)
-    return img
-
-
-def _draw_zen_bamboo() -> Image.Image:
-    """11. Minimalist ink bamboo stalks & Zen seal."""
-    img = Image.new("1", (200, 200), 1)
-    d = ImageDraw.Draw(img)
-    d.rectangle((5, 5, 194, 194), outline=0, width=2)
-    # Three bamboo stalks with crisp segment joints
-    for bx, w in [(48, 6), (82, 9), (122, 5)]:
-        for seg_y in range(12, 190, 38):
-            d.rectangle((bx, seg_y, bx + w, min(192, seg_y + 34)), fill=0)
-            d.line((bx - 2, seg_y + 35, bx + w + 2, seg_y + 35), fill=0, width=2)
-    # Crisp pointed bamboo leaves
-    leaves = [
-        [(88, 56), (130, 38), (112, 56)],
-        [(88, 60), (144, 62), (116, 70)],
-        [(50, 92), (18, 76), (34, 94)],
-        [(50, 96), (14, 108), (38, 106)],
-        [(126, 114), (172, 94), (150, 114)],
-        [(126, 118), (176, 128), (148, 128)],
-        [(84, 142), (42, 158), (64, 158)],
-    ]
-    for poly in leaves:
-        d.polygon(poly, fill=0)
-    # Seal stamp
-    d.rectangle((154, 20, 180, 50), fill=0)
-    f = _load_font(18)
-    d.text((158, 25), "禅", font=f, fill=1)
-    return img
-
-
-def _draw_chess_king() -> Image.Image:
-    """12. Graphic black & white Chess King on checkerboard."""
-    img = Image.new("1", (200, 200), 1)
-    d = ImageDraw.Draw(img)
-    d.rectangle((4, 4, 195, 195), outline=0, width=3)
-    # Checkerboard floor at bottom
-    for r in range(2):
-        for c in range(8):
-            if (r + c) % 2 == 0:
-                d.rectangle((4 + c * 24, 152 + r * 22, 28 + c * 24, 174 + r * 22), fill=0)
-    # Chess King silhouette centered
-    d.rectangle((96, 20, 104, 46), fill=0)
-    d.rectangle((86, 28, 114, 35), fill=0)
-    d.polygon([(70, 56), (130, 56), (120, 82), (80, 82)], fill=0)
-    d.ellipse((74, 48, 126, 66), fill=0)
-    d.rectangle((78, 84, 122, 92), fill=0)
-    d.polygon([(82, 94), (118, 94), (128, 136), (72, 136)], fill=0)
-    d.rounded_rectangle((62, 136, 138, 150), radius=5, fill=0)
-    # Crisp white detail rings
-    d.line((80, 88, 120, 88), fill=1, width=2)
-    d.line((76, 136, 124, 136), fill=1, width=2)
-    f = _load_font(13)
-    d.text((14, 14), "THINK AHEAD", font=f, fill=0)
-    return img
-
-
-def _draw_botanical() -> Image.Image:
-    """13. Scandinavian minimalist Monstera botanical print."""
-    img = Image.new("1", (200, 200), 1)
-    d = ImageDraw.Draw(img)
-    d.rectangle((8, 8, 191, 191), outline=0, width=2)
-    # Stem
-    d.line((100, 186, 100, 56), fill=0, width=5)
-    # Large heart-shaped Monstera leaf silhouette
-    d.ellipse((42, 30, 158, 148), fill=0)
-    d.polygon([(52, 118), (148, 118), (100, 158)], fill=0)
-    # Central white rib & iconic Monstera fenestrations (white slits)
-    d.line((100, 44, 100, 148), fill=1, width=4)
-    for y0, y1 in [(56, 66), (78, 88), (100, 110), (122, 130)]:
-        d.polygon([(40, y0), (92, y0 + 10), (92, y1 + 8), (40, y1)], fill=1)
-        d.polygon([(160, y0), (108, y0 + 10), (108, y1 + 8), (160, y1)], fill=1)
-    f = _load_font(13)
-    d.text((54, 168), "BOTANICAL · 绿意", font=f, fill=0)
-    return img
-
-
-def _draw_compass() -> Image.Image:
-    """14. Geometric nautical compass rose."""
-    img = Image.new("1", (200, 200), 1)
-    d = ImageDraw.Draw(img)
-    cx, cy = 100, 100
-    d.ellipse((14, 14, 186, 186), outline=0, width=3)
-    d.ellipse((22, 22, 178, 178), outline=0, width=1)
-    # Degree tick marks
-    for deg in range(0, 360, 15):
-        rad = math.radians(deg)
-        r0 = 72 if deg % 45 == 0 else 78
-        d.line((cx + int(r0 * math.cos(rad)), cy + int(r0 * math.sin(rad)),
-                cx + int(85 * math.cos(rad)), cy + int(85 * math.sin(rad))), fill=0, width=2 if deg % 90 == 0 else 1)
-    # 4-point compass star (split dark/light facets)
-    d.polygon([(cx, 30), (cx + 14, cy), (cx, cy)], fill=0)
-    d.polygon([(cx, 30), (cx - 14, cy), (cx, cy)], outline=0, fill=1)
-    d.polygon([(cx, 170), (cx - 14, cy), (cx, cy)], fill=0)
-    d.polygon([(cx, 170), (cx + 14, cy), (cx, cy)], outline=0, fill=1)
-    d.polygon([(170, cy), (cx, cy + 14), (cx, cy)], fill=0)
-    d.polygon([(170, cy), (cx, cy - 14), (cx, cy)], outline=0, fill=1)
-    d.polygon([(30, cy), (cx, cy - 14), (cx, cy)], fill=0)
-    d.polygon([(30, cy), (cx, cy + 14), (cx, cy)], outline=0, fill=1)
-    d.ellipse((cx - 8, cy - 8, cx + 8, cy + 8), fill=0)
-    d.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=1)
-    f = _load_font(14)
-    d.text((95, 2), "N", font=f, fill=0)
-    d.text((96, 184), "S", font=f, fill=0)
-    d.text((3, 92), "W", font=f, fill=0)
-    d.text((188, 92), "E", font=f, fill=0)
-    return img
-
-
 STARTER_ARTWORKS = [
     ("art_shan_shui",    "山水行舟 · 水墨",   _draw_shan_shui),
     ("art_retro_mac",    "复古麦金塔 1984",   _draw_retro_mac),
@@ -460,7 +295,7 @@ STARTER_ARTWORKS = [
 
 
 def install_starter_photos(store) -> Dict[str, Any]:
-    """Generate & save all 8 crisp 200x200 1-bit artworks into data/photos."""
+    """Generate & save all 9 crisp 200x200 1-bit artworks into data/photos."""
     from backend.media.converters import list_photos
 
     pdir = store.data_dir / "photos"
@@ -475,7 +310,7 @@ def install_starter_photos(store) -> Dict[str, Any]:
             installed.append({"id": pid, "title": title, "status": "already_exists"})
             continue
         bw = fn()
-        packed = _pack_1bit(bw)
+        packed = pack_1bit_epimg(bw)
         epimg_path = pdir / f"{pid}.epimg"
         prev_path = pdir / f"{pid}.png"
         epimg_path.write_bytes(packed)

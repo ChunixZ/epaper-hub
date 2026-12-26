@@ -1,8 +1,8 @@
 # 遥测与最近活动
 
-微雪使用 POST `/api/v1/telemetry`。JSON 可含 temp_c、hum_pct、bat_v、bat_pct、mode、fw_ver、wdt、heap_kb。可用 device_id 查询参数指定已登记设备。网关在同一事务中记录传感器读数、更新设备状态，返回 ok 和 ts。
+微雪使用 POST `/api/v1/telemetry`。JSON 可含 `temp_c`、`hum_pct`、`bat_v`、`bat_pct`、`usb_powered`（布尔值，可选）、`mode`、`fw_ver`、`wdt`、`heap_kb`、`report_interval_minutes`。可用 `device_id` 查询参数指定已登记设备（指定未登记的 `device_id` 时返回 `404`）。网关在同一事务中记录传感器读数、更新设备状态，返回 `ok` 和 `ts`。
 
-## 微雪定时上报（开发版）
+## 微雪定时上报
 
 仅微雪增加 `GET /api/v1/devices/esp32-s3-epaper-154/reporting` 和 `PUT`，使用现有 `X-Device-Token` 鉴权。PUT JSON 为 `{"interval_minutes":60}`，允许 0、15、30、60、120、360、1440；0 表示关闭，默认 60。拒绝缺值、非整数和其他设备 ID。
 

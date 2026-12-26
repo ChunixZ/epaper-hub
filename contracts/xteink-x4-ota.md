@@ -6,7 +6,7 @@
 | `GET /api/v1/ota/xteink-x4/beta` | r3 起可选的测试版清单，未发布时返回 404 |
 | `GET /api/v1/ota/xteink-x4/{sha256}.bin` | SHA-256 对应的 X4 应用镜像。找不到镜像时返回 `404` |
 
-设备请求使用网关现有的设备令牌规则。X4 从 `epaper-hub.json` 读取网关地址和令牌，并从该地址直接下载。
+设备请求使用网关的设备令牌规则，并可携带 `X-Device-Id` 请求头标识多台 X4。已启用独立配对密钥的阅读器必须使用本机独立 `device_token`；在设备管理中被移除的 `X-Device-Id` 经鉴权后返回 `403`。X4 从 `epaper-hub.json` 读取网关地址、设备 ID 与令牌，并从该地址直接下载。
 
 清单字段为 `channel`、`release`、`size`、`sha256` 和 `signature`。`release` 是随固件嵌入的递增整数，`size` 以字节计，哈希为小写十六进制。签名为 ECDSA P-256 / SHA-256 的 DER 字节串，以小写十六进制表示。签名的内容是以下四行 ASCII 文本，每行以 LF 结尾。
 
