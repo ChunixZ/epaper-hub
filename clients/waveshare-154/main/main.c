@@ -104,7 +104,6 @@ static app_net_cfg_t s_net_cfg;
 static char s_http_buf[16384];
 static char s_dir_list[36][64];
 static char s_book_chunk[1024];
-static float s_cur_temp_c = 22.0f;
 
 static char s_voice_receipt[96] = "";
 static char s_voice_reply[1024] = "";
@@ -249,7 +248,6 @@ static void read_env_safe(float *temp_c, float *hum_pct) {
     }
     *temp_c = s_last_temp_c;
     *hum_pct = s_last_hum_pct;
-    s_cur_temp_c = s_last_temp_c;
 }
 
 static void extract_font_prefix(const char *path, char *out, size_t out_len) {
@@ -607,8 +605,8 @@ static int draw_persistent_topbar(uint8_t bat_pct, const rtc_datetime_t *dt) {
             snprintf(wshort, sizeof(wshort), "%.0f°C", s_weather_temp);
         }
     } else {
-        if (s_net_cfg.lang == 0) snprintf(wshort, sizeof(wshort), "室%.0f°", s_cur_temp_c);
-        else snprintf(wshort, sizeof(wshort), "IN %.0f°", s_cur_temp_c);
+        if (s_net_cfg.lang == 0) snprintf(wshort, sizeof(wshort), "室%.0f°", s_last_temp_c);
+        else snprintf(wshort, sizeof(wshort), "IN %.0f°", s_last_temp_c);
     }
     gfx_topbar_status(s_fb, hhmm, mmdd, wshort, bat_pct, current_net_icon());
     return 18;
@@ -2682,10 +2680,10 @@ void app_main(void) {
                 } else if (idx == 1) {
                     run_sync_assets_ui();
                 } else if (idx == 2) {
-                    uint8_t previous = s_net_cfg.net_mode;
-                    s_net_cfg.net_mode = (previous + 1) % 3;
+                    app_net_cfg_t prev_cfg = s_net_cfg;
+                    s_net_cfg.net_mode = (prev_cfg.net_mode + 1) % 3;
                     if (!net_cfg_save(&s_net_cfg)) {
-                        s_net_cfg.net_mode = previous;
+                        s_net_cfg = prev_cfg;
                         diag_record_error("NVS", "NET_MODE");
                         continue;
                     }
@@ -2693,30 +2691,42 @@ void app_main(void) {
                     if (s_net_cfg.net_mode == 1) ble_bridge_stop();
                     else ble_bridge_start();
                 } else if (idx == 3) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.lang = s_net_cfg.lang ? 0 : 1;
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "LANG"); continue; }
                 } else if (idx == 4) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.topbar_on = s_net_cfg.topbar_on ? 0 : 1;
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "TOPBAR"); continue; }
                 } else if (idx == 5) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.dark_mode = s_net_cfg.dark_mode ? 0 : 1;
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "DARK"); continue; }
                     s_refresh_count = 0; // Full refresh for clean polarity switch
                 } else if (idx == 6) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.rotation = (s_net_cfg.rotation + 1) % 4;
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "ROT"); continue; }
                     s_refresh_count = 0; // Full refresh on rotation change
                 } else if (idx == 7) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.book_font_px = (s_net_cfg.book_font_px == 16) ? 20 : ((s_net_cfg.book_font_px == 20) ? 24 : 16);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "FONT_PX"); continue; }
                     load_active_font();
-                    net_cfg_save(&s_net_cfg);
                 } else if (idx == 8) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     cycle_font_family();
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) {
+                        s_net_cfg = prev_cfg;
+                        load_active_font();
+                        diag_record_error("NVS", "FONT_FAM");
+                        continue;
+                    }
                     show_font_preview();
                 } else if (idx == 9) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.vocab_deck = (s_net_cfg.vocab_deck + 1) % 8;
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "VOCAB"); continue; }
                     s_vocab_idx = 0;
                     s_vocab_masked = true;
                     // Immediately fetch the newly selected vocab deck (~1.5s) if TF card & net available!
@@ -2736,30 +2746,36 @@ void app_main(void) {
                         }
                     }
                 } else if (idx == 10) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.refresh_min = (s_net_cfg.refresh_min == 1) ? 5 : ((s_net_cfg.refresh_min == 5) ? 15 : 1);
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "REF_MIN"); continue; }
                 } else if (idx == 11) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.night_saver = s_net_cfg.night_saver ? 0 : 1;
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "NIGHT"); continue; }
                 } else if (idx == 12) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.sleep_sec = (s_net_cfg.sleep_sec == 15) ? 30 : ((s_net_cfg.sleep_sec == 30) ? 60 : ((s_net_cfg.sleep_sec == 60) ? 180 : 15));
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "SLEEP_S"); continue; }
                 } else if (idx == 13) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.lock_cover_min = (s_net_cfg.lock_cover_min == 0) ? 255 :
                                                ((s_net_cfg.lock_cover_min == 255) ? 1 :
                                                ((s_net_cfg.lock_cover_min == 1) ? 5 :
                                                ((s_net_cfg.lock_cover_min == 5) ? 15 :
                                                ((s_net_cfg.lock_cover_min == 15) ? 30 :
                                                ((s_net_cfg.lock_cover_min == 30) ? 60 : 0)))));
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "LOCK_M"); continue; }
                 } else if (idx == 14) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.volume_pct = (s_net_cfg.volume_pct == 0) ? 40 : ((s_net_cfg.volume_pct == 40) ? 70 : ((s_net_cfg.volume_pct == 70) ? 100 : 0));
-                    net_cfg_save(&s_net_cfg);
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "VOL"); continue; }
                     if (s_net_cfg.volume_pct > 0) bsp_audio_play_test_beep(s_net_cfg.volume_pct);
                 } else if (idx == 15) {
+                    app_net_cfg_t prev_cfg = s_net_cfg;
                     s_net_cfg.led_en = s_net_cfg.led_en ? 0 : 1;
+                    if (!net_cfg_save(&s_net_cfg)) { s_net_cfg = prev_cfg; diag_record_error("NVS", "LED"); continue; }
                     bsp_led_set(s_net_cfg.led_en != 0);
-                    net_cfg_save(&s_net_cfg);
                 } else if (idx == 16) {
                     s_refresh_count = 0;
                 } else if (idx == 17) {

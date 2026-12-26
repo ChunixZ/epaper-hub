@@ -449,6 +449,8 @@ static esp_err_t portal_api_scan(httpd_req_t *req) {
                 cJSON_AddStringToObject(item, "auth", recs[i].authmode == WIFI_AUTH_OPEN ? "开放" : "WPA2/3");
                 cJSON_AddItemToArray(arr, item);
             }
+        } else {
+            esp_wifi_clear_ap_list();
         }
         if (recs) free(recs);
     }

@@ -98,7 +98,8 @@ static ble_reading_t s_reading;
 static char s_status_json[BLE_STATUS_CAP] = "{}";
 static char s_status_core[192] = "{}";
 
-static void ble_start_advertising(void);
+static void ble_start_advertising_mode(bool relaxed);
+static void ble_start_advertising(void) { ble_start_advertising_mode(false); }
 
 static bool ble_send_frame(uint8_t ftype, uint16_t req_id, uint16_t seq, const uint8_t *payload, uint16_t len) {
     if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || !s_tx_subscribed) return false;
@@ -426,7 +427,8 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             break;
         case BLE_GAP_EVENT_ADV_COMPLETE:
             if (s_started && s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
-                ble_start_advertising();
+                // Transition from initial 15s fast burst to relaxed power-saving advertising.
+                ble_start_advertising_mode(true);
             }
             break;
         default:
@@ -435,7 +437,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
     return 0;
 }
 
-static void ble_start_advertising(void) {
+static void ble_start_advertising_mode(bool relaxed) {
     struct ble_hs_adv_fields adv = {0};
     adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
     adv.uuids128 = (ble_uuid128_t *)&UUID_SVC;
@@ -453,9 +455,15 @@ static void ble_start_advertising(void) {
     struct ble_gap_adv_params adv_params = {0};
     adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    adv_params.itvl_min = 0x0040; // 40ms fast discovery when waking up
-    adv_params.itvl_max = 0x0080; // 80ms
-    int rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &adv_params, ble_gap_event, NULL);
+    if (relaxed) {
+        adv_params.itvl_min = 0x0140; // 200ms relaxed interval to save radio power
+        adv_params.itvl_max = 0x0200; // 320ms
+    } else {
+        adv_params.itvl_min = 0x0040; // 40ms fast discovery burst on wake
+        adv_params.itvl_max = 0x0080; // 80ms
+    }
+    int32_t duration_ms = relaxed ? BLE_HS_FOREVER : 15000;
+    int rc = ble_gap_adv_start(s_own_addr_type, NULL, duration_ms, &adv_params, ble_gap_event, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) {
         ESP_LOGW(TAG, "adv_start rc=%d", rc);
     }
