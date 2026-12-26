@@ -69,6 +69,30 @@ func (p *pushHub) onSave(id string) {
 	}
 }
 
+func (p *pushHub) disconnect(id string) {
+	p.Lock()
+	defer p.Unlock()
+	if d := p.readers[id]; d != nil {
+		if d.stream != nil {
+			close(d.stream.stop)
+			d.stream = nil
+		}
+		delete(p.readers, id)
+	}
+}
+
+func (p *pushHub) closeAll() {
+	p.Lock()
+	defer p.Unlock()
+	for id, d := range p.readers {
+		if d != nil && d.stream != nil {
+			close(d.stream.stop)
+			d.stream = nil
+		}
+		delete(p.readers, id)
+	}
+}
+
 func (s *server) knownReader(id string) bool {
 	if id != x4ID && (!strings.HasPrefix(id, x4ID+":") || !x4Suffix.MatchString(strings.TrimPrefix(id, x4ID+":"))) {
 		return false
@@ -140,7 +164,7 @@ func (s *server) pushSnapshot(r *http.Request) ([]byte, error) {
 	for _, h := range []string{"X-Device-Token", "X-Device-Id"} {
 		req.Header.Set(h, r.Header.Get(h))
 	}
-	res, err := s.auth.Do(req)
+	res, err := s.pushClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

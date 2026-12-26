@@ -61,9 +61,14 @@ type hostChoice struct {
 	Name string `json:"name"`
 }
 
+type rowQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 // Only offer hosts that are already eligible for e-paper. Never return credentials.
-func hostChoices(tx *sql.Tx) ([]hostChoice, error) {
-	rows, err := tx.Query("SELECT id,name FROM lan_hosts WHERE show_on_epd=1 ORDER BY sort_order,id")
+func hostChoices(q rowQuerier) ([]hostChoice, error) {
+	rows, err := q.Query("SELECT id,name FROM lan_hosts WHERE show_on_epd=1 ORDER BY sort_order,id")
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +82,25 @@ func hostChoices(tx *sql.Tx) ([]hostChoice, error) {
 		hosts = append(hosts, h)
 	}
 	return hosts, rows.Err()
+}
+
+func loadDashboardConfig(q rowQuerier, key string) (dashboardConfig, error) {
+	yes, no := true, false
+	stored := dashboardConfig{Menu: defaultMenu(), Push: true, Weather: &yes, Refresh: &no,
+		Order: []int64{}, Hidden: []int64{}}
+	var raw string
+	err := q.QueryRow("SELECT v FROM kv_settings WHERE k=?", key).Scan(&raw)
+	if err == nil {
+		if err = json.Unmarshal([]byte(raw), &stored); err != nil {
+			return stored, err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return stored, err
+	}
+	if stored.Menu == nil || !stored.Menu.valid() {
+		stored.Menu = defaultMenu()
+	}
+	return stored, nil
 }
 
 func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +128,29 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 	var hosts []hostChoice
 	missing := errors.New("未登记的 X4")
 	invalid := errors.New("主机选择已失效或配置不完整，请重新加载")
+	if !write {
+		devices, err := s.readDevices()
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if index(active(devices), id) < 0 {
+			fail(w, 404, missing.Error())
+			return
+		}
+		hosts, err = hostChoices(s.db)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		cfg, err = loadDashboardConfig(s.db, key)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		respond(w, 200, object{"config": cfg, "hosts": hosts})
+		return
+	}
 	_, err := s.withRegistry(func(tx *sql.Tx, devices *[]object) error {
 		if index(active(*devices), id) < 0 {
 			return missing
@@ -112,24 +159,9 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 		if hosts, err = hostChoices(tx); err != nil {
 			return err
 		}
-		yes, no := true, false
-		stored := dashboardConfig{Menu: defaultMenu(), Push: true, Weather: &yes, Refresh: &no,
-			Order: []int64{}, Hidden: []int64{}}
-		var raw string
-		err = tx.QueryRow("SELECT v FROM kv_settings WHERE k=?", key).Scan(&raw)
-		if err == nil {
-			if err = json.Unmarshal([]byte(raw), &stored); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		stored, err := loadDashboardConfig(tx, key)
+		if err != nil {
 			return err
-		}
-		if stored.Menu == nil || !stored.Menu.valid() {
-			stored.Menu = defaultMenu()
-		}
-		if !write {
-			cfg = stored
-			return nil
 		}
 		// Older admin clients save only the dashboard fields.
 		if cfg.Menu == nil {

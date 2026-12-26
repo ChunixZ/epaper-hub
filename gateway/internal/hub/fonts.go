@@ -9,11 +9,37 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 //go:embed x4fonts.json
 var catalogJSON []byte
+
+var (
+	parsedCatalogOnce sync.Once
+	parsedCatalog     catalog
+	parsedCatalogErr  error
+)
+
+func loadFontCatalog() (catalog, error) {
+	parsedCatalogOnce.Do(func() {
+		parsedCatalogErr = json.Unmarshal(catalogJSON, &parsedCatalog)
+	})
+	if parsedCatalogErr != nil {
+		return catalog{}, parsedCatalogErr
+	}
+	out := catalog{
+		Base:     parsedCatalog.Base,
+		Families: make([]fontFamily, len(parsedCatalog.Families)),
+	}
+	for i, fam := range parsedCatalog.Families {
+		files := make([]fontFile, len(fam.Files))
+		copy(files, fam.Files)
+		out.Families[i] = fontFamily{Name: fam.Name, Files: files}
+	}
+	return out, nil
+}
 
 type fontFile struct {
 	Name  string `json:"name"`
@@ -31,8 +57,8 @@ type catalog struct {
 }
 
 func (s *server) fonts(w http.ResponseWriter, r *http.Request) {
-	var c catalog
-	if err := json.Unmarshal(catalogJSON, &c); err != nil {
+	c, err := loadFontCatalog()
+	if err != nil {
 		internalError(w, err)
 		return
 	}
@@ -97,6 +123,9 @@ func (s *server) cacheFont(r *http.Request, base string, f fontFile) error {
 	defer os.Remove(tmp.Name())
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(resp.Body, f.Size+1))
+	if err == nil {
+		err = tmp.Sync()
+	}
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil || n != f.Size || fmt.Sprintf("%x", hash.Sum(nil)) != f.SHA {
 		return fmt.Errorf("font validation failed")

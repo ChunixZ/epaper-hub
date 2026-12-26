@@ -18,12 +18,50 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 //go:embed x4.pem
 var publicKey []byte
 var imageName = regexp.MustCompile(`^[0-9a-f]{64}\.bin$`)
+
+var pubKeyCache struct {
+	mu  sync.RWMutex
+	pem []byte
+	key *ecdsa.PublicKey
+}
+
+func x4PublicKey() *ecdsa.PublicKey {
+	pubKeyCache.mu.RLock()
+	if pubKeyCache.key != nil && bytes.Equal(pubKeyCache.pem, publicKey) {
+		key := pubKeyCache.key
+		pubKeyCache.mu.RUnlock()
+		return key
+	}
+	pubKeyCache.mu.RUnlock()
+
+	pubKeyCache.mu.Lock()
+	defer pubKeyCache.mu.Unlock()
+	if pubKeyCache.key != nil && bytes.Equal(pubKeyCache.pem, publicKey) {
+		return pubKeyCache.key
+	}
+	block, _ := pem.Decode(publicKey)
+	if block == nil {
+		return nil
+	}
+	k, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil
+	}
+	key, ok := k.(*ecdsa.PublicKey)
+	if !ok {
+		return nil
+	}
+	pubKeyCache.pem = append([]byte(nil), publicKey...)
+	pubKeyCache.key = key
+	return key
+}
 
 const channel = "epaper-hub/xteink-x4/v1"
 
@@ -42,18 +80,13 @@ func (m manifest) valid() bool {
 	if (m.Release < 4 && m.Version != "") || (m.Release >= 4 && !firmwareVersion.MatchString(m.Version)) || m.Channel != channel || m.Release < 1 || m.Size < 65536 || m.Size > 0x640000 || !imageName.MatchString(m.Hash+".bin") {
 		return false
 	}
-	block, _ := pem.Decode(publicKey)
-	if block == nil {
+	key := x4PublicKey()
+	if key == nil {
 		return false
 	}
-	k, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return false
-	}
-	key, ok := k.(*ecdsa.PublicKey)
 	sig, err := hex.DecodeString(m.Signature)
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s\n%d\n%d\n%s\n", channel, m.Release, m.Size, m.Hash)))
-	return ok && err == nil && m.Signature == strings.ToLower(m.Signature) && ecdsa.VerifyASN1(key, h[:], sig)
+	return err == nil && m.Signature == strings.ToLower(m.Signature) && ecdsa.VerifyASN1(key, h[:], sig)
 }
 
 func (m manifest) matches(b []byte) bool {
@@ -194,6 +227,11 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) publish(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	b, _, ok := upload(w, r, 0x640000)
 	if !ok {
 		return
@@ -208,6 +246,8 @@ func (s *server) publish(w http.ResponseWriter, r *http.Request) {
 	defer s.releases.Unlock()
 	dir := filepath.Join(s.ota, x4ID)
 	archive := func(v manifest) string { return filepath.Join(dir, "history", fmt.Sprintf("%d.json", v.Release)) }
+	// Validate against all existing manifests before mutating any file on disk.
+	var toArchive []manifest
 	for _, path := range []string{filepath.Join(dir, "latest.json"), filepath.Join(dir, "beta.json"), archive(m)} {
 		prev, err := readManifest(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -226,13 +266,16 @@ func (s *server) publish(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "Release number already used or older")
 			return
 		}
-		if err = putJSON(archive(prev), prev); err != nil {
-			internalError(w, err)
-			return
-		}
+		toArchive = append(toArchive, prev)
 	}
 	if m.Version != "" && !s.claimVersion(w, x4ID, m.Version, m.Hash) {
 		return
+	}
+	for _, prev := range toArchive {
+		if err := putJSON(archive(prev), prev); err != nil {
+			internalError(w, err)
+			return
+		}
 	}
 	// Switching the pointer is the last step. In-flight downloads use immutable hashes.
 	if err := atomic(filepath.Join(dir, m.Hash+".bin"), b); err != nil {
@@ -272,6 +315,11 @@ func (s *server) waveDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) waveUpload(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	b, name, ok := upload(w, r, 0x1f0000)
 	if !ok {
 		return

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,9 +23,39 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
+		if err := healthcheck(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func healthcheck() error {
+	addr := os.Getenv("HUB_LISTEN")
+	if addr == "" {
+		addr = ":8080"
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	} else if strings.HasPrefix(addr, "0.0.0.0:") {
+		addr = "127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:")
+	} else if strings.HasPrefix(addr, "[::]:") {
+		addr = "127.0.0.1:" + strings.TrimPrefix(addr, "[::]:")
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck returned %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func run() error {
@@ -75,24 +106,31 @@ func run() error {
 	}
 	ticker.Stop()
 
-	db, err := sql.Open("sqlite", filepath.Join(data, "gateway.db")+"?_pragma=busy_timeout(5000)&_txlock=immediate")
+	db, err := sql.Open("sqlite", filepath.Join(data, "gateway.db")+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate")
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}, IdleConnTimeout: 30 * time.Second}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		},
+		IdleConnTimeout:       30 * time.Second,
+		ResponseHeaderTimeout: 120 * time.Second,
+	}
 	addr := os.Getenv("HUB_LISTEN")
 	if addr == "" {
 		addr = ":8080"
 	}
-	server := &http.Server{Addr: addr, ConnContext: hub.StreamConnContext, Handler: hub.New(db, data, transport), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	handler := hub.New(db, data, transport)
+	server := &http.Server{Addr: addr, ConnContext: hub.StreamConnContext, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
+		handler.Close()
 		shutdown, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdown)

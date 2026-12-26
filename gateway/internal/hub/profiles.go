@@ -3,6 +3,7 @@ package hub
 import (
 	"database/sql"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -58,8 +59,8 @@ func (s *server) profile(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, object{"ok": true})
 }
 
-// Block requests that carry a removed ID
-// and keep its configuration available for an explicit admin restore.
+// Block requests that carry a removed ID after verifying device credentials,
+// keeping its configuration available for an explicit admin restore.
 func (s *server) checkReader(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Device-Id") != "" && (r.URL.Path == "/api/v1/kiosk/snapshot" || strings.HasPrefix(r.URL.Path, "/api/v1/x4/") || strings.HasPrefix(r.URL.Path, "/api/v1/ota/xteink-x4/")) {
@@ -69,6 +70,24 @@ func (s *server) checkReader(next http.Handler) http.Handler {
 				return
 			}
 			if i := index(ds, pushID(r)); i >= 0 && ds[i]["removed"] == true {
+				// Authenticate first so unauthenticated probes get 401 instead of
+				// learning whether a device ID was previously registered and removed.
+				check, _ := http.NewRequestWithContext(r.Context(), "GET", "http://worker/internal/device", nil)
+				if v := r.Header.Get("X-Device-Token"); v != "" {
+					check.Header.Set("X-Device-Token", v)
+				}
+				check.Header.Set("X-Device-Id", r.Header.Get("X-Device-Id"))
+				resp, err := s.auth.Do(check)
+				if err != nil {
+					fail(w, 503, "Worker unavailable")
+					return
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					fail(w, resp.StatusCode, "Authentication failed")
+					return
+				}
 				fail(w, 403, "设备已移除，请在设备管理中恢复")
 				return
 			}

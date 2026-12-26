@@ -17,9 +17,9 @@ func validReportMinutes(value int) bool {
 	return false
 }
 
-func reportMinutes(tx *sql.Tx, id string) (int, error) {
+func reportMinutes(q rowQuerier, id string) (int, error) {
 	var raw string
-	err := tx.QueryRow("SELECT v FROM kv_settings WHERE k=?", "reporting:"+id).Scan(&raw)
+	err := q.QueryRow("SELECT v FROM kv_settings WHERE k=?", "reporting:"+id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return defaultReportMinutes, nil
 	}
@@ -56,23 +56,44 @@ func (s *server) reporting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	missing := errors.New("未登记或已移除的设备")
+	if !write {
+		devices, err := s.readDevices()
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		act := active(devices)
+		i := index(act, id)
+		if i < 0 {
+			fail(w, 404, missing.Error())
+			return
+		}
+		minutes, err := reportMinutes(s.db, id)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		device := act[i]
+		respond(w, 200, object{
+			"interval_minutes":         minutes,
+			"applied_interval_minutes": device["report_interval_minutes"],
+			"supported":                device["reporting_supported"] == true,
+			"last_report":              device["status_report_ts"],
+		})
+		return
+	}
 	var result object
 	_, err := s.withRegistry(func(tx *sql.Tx, devices *[]object) error {
-		i := index(active(*devices), id)
+		act := active(*devices)
+		i := index(act, id)
 		if i < 0 {
 			return missing
 		}
-		device := active(*devices)[i]
-		minutes, err := reportMinutes(tx, id)
-		if err != nil {
+		device := act[i]
+		minutes := *input.Minutes
+		raw, _ := json.Marshal(object{"interval_minutes": minutes})
+		if _, err := tx.Exec("INSERT INTO kv_settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", "reporting:"+id, string(raw)); err != nil {
 			return err
-		}
-		if write {
-			minutes = *input.Minutes
-			raw, _ := json.Marshal(object{"interval_minutes": minutes})
-			if _, err = tx.Exec("INSERT INTO kv_settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", "reporting:"+id, string(raw)); err != nil {
-				return err
-			}
 		}
 		result = object{"interval_minutes": minutes, "applied_interval_minutes": device["report_interval_minutes"],
 			"supported": device["reporting_supported"] == true, "last_report": device["status_report_ts"]}

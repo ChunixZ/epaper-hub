@@ -2,7 +2,7 @@ import asyncio
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, StrictBool
 
 from backend.collectors.host_monitor import collect_host
@@ -120,7 +120,7 @@ class SecretsUpdateIn(BaseModel):
 
 
 @router.put("/api/admin/secrets", dependencies=[Depends(verify_admin)])
-async def admin_update_secrets(body: SecretsUpdateIn):
+async def admin_update_secrets(body: SecretsUpdateIn, response: Response):
     if body.openai_api_key is not None and body.openai_api_key.strip():
         store.set_secret("openai_api_key", body.openai_api_key.strip())
     if body.openai_admin_key is not None:
@@ -143,6 +143,7 @@ async def admin_update_secrets(body: SecretsUpdateIn):
         elif not (6 <= len(pw) <= 128):
             raise HTTPException(422, "管理员密码长度需在 6 至 128 位之间")
         store.set_admin_password(pw)
+        response.headers["X-Admin-Password-Changed"] = "1"
     return {"ok": True}
 
 

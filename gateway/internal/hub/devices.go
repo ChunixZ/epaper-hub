@@ -13,37 +13,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const waveID = "esp32-s3-epaper-154"
 const x4ID = "xteink-x4"
 
 var x4Suffix = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+var errSkipSave = errors.New("skip save")
 
 func index(devices []object, id string) int {
 	return slices.IndexFunc(devices, func(d object) bool { return d["id"] == id })
 }
 
-// Leave unrecognised registration fields intact across client upgrades.
-func (s *server) devices(edit func(*sql.Tx, *[]object) error) ([]object, error) {
-	return s.withRegistry(edit, edit != nil)
-}
-
-func (s *server) withRegistry(edit func(*sql.Tx, *[]object) error, saveRegistry bool) ([]object, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var raw string
+func parseDevices(raw string, found bool) ([]object, error) {
 	var devices []object
-	err = tx.QueryRow("SELECT v FROM kv_settings WHERE k='devices'").Scan(&raw)
-	if err == nil {
-		if err = json.Unmarshal([]byte(raw), &devices); err != nil {
+	if found {
+		if err := json.Unmarshal([]byte(raw), &devices); err != nil {
 			return nil, err
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
 	}
 	if len(devices) == 0 {
 		devices = []object{
@@ -54,8 +42,59 @@ func (s *server) withRegistry(edit func(*sql.Tx, *[]object) error, saveRegistry 
 	if index(devices, x4ID) < 0 {
 		devices = append(devices, object{"id": x4ID, "name": "Xteink X4", "kind": "epaper", "width": 480, "height": 800, "color_mode": "1bit", "theme": "light", "last_seen": 0})
 	}
+	return devices, nil
+}
+
+// Read-only device lookup using an autocommit SELECT so concurrent readers
+// never acquire SQLite's write lock.
+func (s *server) readDevices() ([]object, error) {
+	var raw string
+	err := s.db.QueryRow("SELECT v FROM kv_settings WHERE k='devices'").Scan(&raw)
+	if err == nil {
+		return parseDevices(raw, true)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return parseDevices("", false)
+	}
+	return nil, err
+}
+
+// Leave unrecognised registration fields intact across client upgrades.
+func (s *server) devices(edit func(*sql.Tx, *[]object) error) ([]object, error) {
+	if edit == nil {
+		return s.readDevices()
+	}
+	return s.withRegistry(edit, true)
+}
+
+func (s *server) withRegistry(edit func(*sql.Tx, *[]object) error, saveRegistry bool) ([]object, error) {
+	if edit == nil && !saveRegistry {
+		return s.readDevices()
+	}
+	s.dbWrite.Lock()
+	defer s.dbWrite.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var raw string
+	err = tx.QueryRow("SELECT v FROM kv_settings WHERE k='devices'").Scan(&raw)
+	var devices []object
+	if err == nil {
+		devices, err = parseDevices(raw, true)
+	} else if errors.Is(err, sql.ErrNoRows) {
+		devices, err = parseDevices("", false)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if edit != nil {
-		if err = edit(tx, &devices); err != nil {
+		err = edit(tx, &devices)
+		if errors.Is(err, errSkipSave) {
+			return devices, nil
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -117,11 +156,20 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "Invalid device ID")
 		return
 	}
+	if suffix, ok := strings.CutPrefix(id, x4ID+":"); ok && !x4Suffix.MatchString(suffix) {
+		fail(w, 422, "Invalid X4 device ID")
+		return
+	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		name = id
 	}
+	if utf8.RuneCountInString(name) > 64 || len(input.Kind) > 32 || len(input.Color) > 32 || len(input.Theme) > 32 {
+		fail(w, 422, "Device fields too long")
+		return
+	}
 	entry := object{"id": id, "name": name, "width": max(128, min(input.Width, 1920)), "height": max(128, min(input.Height, 1920)), "kind": input.Kind, "color_mode": input.Color, "theme": input.Theme}
+	tooMany := errors.New("too many X4 readers")
 	ds, err := s.devices(func(_ *sql.Tx, ds *[]object) error {
 		if i := index(*ds, id); i >= 0 {
 			for k, v := range entry {
@@ -129,11 +177,27 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			}
 			entry = (*ds)[i]
 		} else {
+			if strings.HasPrefix(id, x4ID+":") {
+				count := 0
+				for _, d := range *ds {
+					key, _ := d["id"].(string)
+					if strings.HasPrefix(key, x4ID+":") {
+						count++
+					}
+				}
+				if count >= 32 {
+					return tooMany
+				}
+			}
 			entry["last_seen"] = 0
 			*ds = append(*ds, entry)
 		}
 		return nil
 	})
+	if errors.Is(err, tooMany) {
+		fail(w, 409, "最多登记 32 台 X4 设备")
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
@@ -161,15 +225,7 @@ func (s *server) remove(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	s.push.Lock()
-	if d := s.push.readers[id]; d != nil {
-		if d.stream != nil {
-			close(d.stream.stop)
-			d.stream = nil
-		}
-		delete(s.push.readers, id)
-	}
-	s.push.Unlock()
+	s.push.disconnect(id)
 	respond(w, 200, object{"ok": true, "devices": active(ds)})
 }
 
@@ -193,7 +249,8 @@ func (s *server) telemetry(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "无效的状态上报周期")
 		return
 	}
-	id := r.URL.Query().Get("device_id")
+	explicitID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+	id := explicitID
 	if id == "" {
 		id = waveID
 	}
@@ -202,8 +259,14 @@ func (s *server) telemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ts := time.Now().Unix()
+	unknownDevice := errors.New("unknown device")
 	_, err := s.devices(func(tx *sql.Tx, ds *[]object) error {
-		if i := index(*ds, id); i >= 0 {
+		i := index(*ds, id)
+		if i < 0 {
+			if explicitID != "" {
+				return unknownDevice
+			}
+		} else {
 			d := (*ds)[i]
 			d["last_seen"] = ts
 			if in.ReportInterval != nil {
@@ -237,6 +300,10 @@ func (s *server) telemetry(w http.ResponseWriter, r *http.Request) {
 		_, err := tx.Exec("INSERT INTO telemetry(ts,temp_c,hum_pct,bat_v,bat_pct,mode,usb_powered) VALUES (?,?,?,?,?,?,?)", ts, in.Temp, in.Hum, in.Volts, in.Battery, in.Mode, in.USB)
 		return err
 	})
+	if errors.Is(err, unknownDevice) {
+		fail(w, 404, "未登记的设备")
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
@@ -275,14 +342,14 @@ func (s *server) recordRefresh(res *http.Response) error {
 				}
 			}
 			if count >= 32 {
-				return nil
+				return errSkipSave
 			}
 			i = len(*ds)
 			*ds = append(*ds, object{"id": id, "name": "X4 · " + suffix, "kind": "epaper", "width": 480, "height": 800, "color_mode": "1bit", "theme": "light"})
 		}
 		d := (*ds)[i]
 		if d["removed"] == true {
-			return nil
+			return errSkipSave
 		}
 		d["model"] = x4ID
 		delete(d, "bat_pct")
