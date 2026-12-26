@@ -1,6 +1,8 @@
 #include "bsp_power.h"
 #include "board_pins.h"
 #include "bsp_epd.h"
+#include "bsp_sdcard.h"
+#include "fw_utils.h"
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
 #include "driver/usb_serial_jtag.h"
@@ -79,21 +81,23 @@ bool bsp_led_get(void) { return s_led_on; }
 
 float bsp_battery_voltage(void) {
     if (!s_adc) return 0.0f;
-    int raw = 0, mv = 0;
-    if (adc_oneshot_read(s_adc, BAT_ADC_CHANNEL, &raw) != ESP_OK) return 0.0f;
-    if (s_cali && adc_cali_raw_to_voltage(s_cali, raw, &mv) == ESP_OK) {
-        return (float)mv * 0.002f; // 2x hardware divider
+    float sum = 0.0f;
+    int valid = 0;
+    for (int i = 0; i < 4; ++i) {
+        int raw = 0, mv = 0;
+        if (adc_oneshot_read(s_adc, BAT_ADC_CHANNEL, &raw) != ESP_OK) continue;
+        if (s_cali && adc_cali_raw_to_voltage(s_cali, raw, &mv) == ESP_OK) {
+            sum += (float)mv * 0.002f; // 2x hardware divider
+        } else {
+            sum += ((float)raw / 4095.0f) * 3.3f * 2.0f;
+        }
+        valid++;
     }
-    return ((float)raw / 4095.0f) * 3.3f * 2.0f;
+    return valid > 0 ? (sum / (float)valid) : 0.0f;
 }
 
 uint8_t bsp_battery_percent(void) {
-    const float v_full = 4.12f;
-    const float v_empty = 3.00f;
-    float v = bsp_battery_voltage();
-    if (v <= v_empty) return 0;
-    if (v >= v_full) return 100;
-    return (uint8_t)((v - v_empty) / (v_full - v_empty) * 100.0f);
+    return fw_battery_ocv_pct(bsp_battery_voltage());
 }
 
 bool bsp_is_usb_powered(void) {
@@ -103,6 +107,7 @@ bool bsp_is_usb_powered(void) {
 
 void bsp_enter_deep_sleep(uint64_t sleep_seconds) {
     ESP_LOGI(TAG, "Entering deep sleep for %llu s", (unsigned long long)sleep_seconds);
+    bsp_sdcard_unmount();
     bsp_epd_shutdown();
     bsp_audio_power(false);
     bsp_led_set(false);
@@ -149,6 +154,7 @@ void bsp_enter_deep_sleep(uint64_t sleep_seconds) {
 
 void bsp_hard_power_off(void) {
     ESP_LOGW(TAG, "Hard power off (releasing VBAT latch)");
+    bsp_sdcard_unmount();
     bsp_epd_shutdown();
     bsp_audio_power(false);
     bsp_led_set(false);

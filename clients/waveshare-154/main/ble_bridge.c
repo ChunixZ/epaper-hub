@@ -15,6 +15,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,23 +54,25 @@ static const ble_uuid128_t UUID_CHR_RX =
 #define FT_GET_READING    0x28
 #define FT_READING_RSP    0x29
 
-#define EV_SYNCED_BIT     BIT0
-#define EV_READY_BIT      BIT1
-#define EV_RSP_DONE_BIT   BIT2
-#define EV_RSP_ERR_BIT    BIT3
+#define EV_SYNCED_BIT      BIT0
+#define EV_READY_BIT       BIT1
+#define EV_RSP_DONE_BIT    BIT2
+#define EV_RSP_ERR_BIT     BIT3
+#define EV_HOST_EXITED_BIT BIT4
 
 static EventGroupHandle_t s_ev = NULL;
 static SemaphoreHandle_t s_mu = NULL;
-static bool s_started = false;
+static _Atomic bool s_started = false;
 static uint8_t s_own_addr_type = 0;
-static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static _Atomic uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_tx_val_handle = 0;
-static uint16_t s_mtu = 23;
-static volatile bool s_tx_subscribed = false;
+static _Atomic uint16_t s_mtu = 23;
+static _Atomic bool s_tx_subscribed = false;
 static uint16_t s_next_req_id = 1;
 
 // Active HTTP response target (protected by s_mu)
 static volatile uint16_t s_cur_req_id = 0;
+static bool s_rsp_head_seen = false;
 static int s_rsp_status = 0;
 static ble_transfer_t s_response;
 static size_t s_rsp_expected_len = 0;
@@ -204,8 +207,10 @@ static void handle_rx_frame(const uint8_t *data, uint16_t total_len) {
                 cJSON *r = cJSON_Parse(tmp);
                 cJSON *status = cJSON_GetObjectItem(r, "s");
                 cJSON *length = cJSON_GetObjectItem(r, "len");
-                if (!s_rsp_status && cJSON_IsNumber(status) && cJSON_IsNumber(length) &&
+                if (!s_rsp_head_seen && cJSON_IsNumber(status) && cJSON_IsNumber(length) &&
+                    status->valueint >= 100 && status->valueint <= 599 &&
                     length->valueint >= 0 && (!s_rsp_buf || (size_t)length->valueint <= s_rsp_cap)) {
+                    s_rsp_head_seen = true;
                     s_rsp_status = status->valueint;
                     s_rsp_expected_len = (size_t)length->valueint;
                     transfer_begin(&s_response, req_id, s_rsp_expected_len);
@@ -214,7 +219,8 @@ static void handle_rx_frame(const uint8_t *data, uint16_t total_len) {
                 }
                 cJSON_Delete(r);
             } else if (ftype == FT_RSP_BODY) {
-                if (!transfer_chunk(&s_response, req_id, seq, plen) ||
+                if (!s_rsp_head_seen || !transfer_chunk(&s_response, req_id, seq, plen) ||
+                    (s_rsp_buf && plen > s_rsp_cap - s_rsp_written) ||
                     (s_rsp_file && fwrite(payload, 1, plen, s_rsp_file) != plen)) {
                     s_response.active = false;
                     xEventGroupSetBits(s_ev, EV_RSP_ERR_BIT);
@@ -287,10 +293,17 @@ static void handle_rx_frame(const uint8_t *data, uint16_t total_len) {
         ble_send_frame(FT_READING_RSP, req_id, 0, reading.bytes, reading.len);
     } else if (ftype == FT_REMOTE_CMD) {
         static char rcmd_tmp[360];
-        size_t cl = (plen < sizeof(rcmd_tmp) - 1) ? plen : sizeof(rcmd_tmp) - 1;
-        memcpy(rcmd_tmp, payload, cl);
-        rcmd_tmp[cl] = 0;
+        if (plen == 0 || plen >= sizeof(rcmd_tmp)) {
+            ble_bridge_ack_remote(req_id, false, "rejected");
+            return;
+        }
+        memcpy(rcmd_tmp, payload, plen);
+        rcmd_tmp[plen] = 0;
         cJSON *r = cJSON_Parse(rcmd_tmp);
+        if (!r) {
+            ble_bridge_ack_remote(req_id, false, "rejected");
+            return;
+        }
         if (r) {
             static ble_remote_cmd_t cmd;
             memset(&cmd, 0, sizeof(cmd));
@@ -380,7 +393,10 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             }
             break;
         case BLE_GAP_EVENT_DISCONNECT:
-            s_photo.active = false;
+            if (s_mu && xSemaphoreTake(s_mu, pdMS_TO_TICKS(50)) == pdTRUE) {
+                s_photo.active = false;
+                xSemaphoreGive(s_mu);
+            }
             portENTER_CRITICAL(&remote_mux);
             s_remote_cmd_ready = false;
             if (s_config.running) s_config.disconnected = true;
@@ -456,13 +472,14 @@ static void ble_host_task(void *param) {
     (void)param;
     nimble_port_run();
     nimble_port_freertos_deinit();
+    if (s_ev) xEventGroupSetBits(s_ev, EV_HOST_EXITED_BIT);
 }
 
 bool ble_bridge_start(void) {
     if (s_started) return true;
     if (!s_ev) s_ev = xEventGroupCreate();
     if (!s_mu) s_mu = xSemaphoreCreateMutex();
-    xEventGroupClearBits(s_ev, EV_SYNCED_BIT | EV_READY_BIT | EV_RSP_DONE_BIT | EV_RSP_ERR_BIT);
+    xEventGroupClearBits(s_ev, EV_SYNCED_BIT | EV_READY_BIT | EV_RSP_DONE_BIT | EV_RSP_ERR_BIT | EV_HOST_EXITED_BIT);
 
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
@@ -515,8 +532,11 @@ void ble_bridge_stop(void) {
         vTaskDelay(pdMS_TO_TICKS(60));
     }
     if (nimble_port_stop() == 0) {
-        // Give ble_host_task time to complete nimble_port_freertos_deinit() cleanly before deinit!
-        vTaskDelay(pdMS_TO_TICKS(100));
+        if (s_ev) {
+            xEventGroupWaitBits(s_ev, EV_HOST_EXITED_BIT, pdFALSE, pdTRUE, pdMS_TO_TICKS(500));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
         nimble_port_deinit();
     }
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -564,6 +584,7 @@ bool ble_bridge_http_request_ex(const char *method, const char *path, const char
 
     xSemaphoreTake(s_mu, portMAX_DELAY);
     s_cur_req_id = rid;
+    s_rsp_head_seen = false;
     s_rsp_status = 0;
     s_response = (ble_transfer_t){0};
     s_rsp_expected_len = 0;
@@ -609,15 +630,24 @@ bool ble_bridge_http_request_ex(const char *method, const char *path, const char
             EventBits_t b = xEventGroupWaitBits(s_ev, EV_RSP_DONE_BIT | EV_RSP_ERR_BIT,
                                                 pdFALSE, pdFALSE, pdMS_TO_TICKS(250));
             if (progress_cb) {
-                size_t cur_w = s_rsp_written;
-                size_t exp_l = s_rsp_expected_len;
+                size_t cur_w = 0, exp_l = 0;
+                if (xSemaphoreTake(s_mu, pdMS_TO_TICKS(20)) == pdTRUE) {
+                    cur_w = s_rsp_written;
+                    exp_l = s_rsp_expected_len;
+                    xSemaphoreGive(s_mu);
+                }
                 if (cur_w != last_cb_bytes && exp_l > 0) {
                     last_cb_bytes = cur_w;
                     progress_cb(cur_w, exp_l);
                 }
             }
             if (b & EV_RSP_DONE_BIT) {
-                ok = !(b & EV_RSP_ERR_BIT) && s_rsp_status == 200;
+                int st = 0;
+                if (xSemaphoreTake(s_mu, pdMS_TO_TICKS(50)) == pdTRUE) {
+                    st = s_rsp_status;
+                    xSemaphoreGive(s_mu);
+                }
+                ok = !(b & EV_RSP_ERR_BIT) && st == 200;
                 break;
             }
             if (b & EV_RSP_ERR_BIT) {

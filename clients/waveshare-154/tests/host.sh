@@ -31,3 +31,6 @@ echo '#define RTC_DATA_ATTR' > "$tmp/esp_attr.h"
 "${CC:-cc}" -std=c11 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I main tests/buttons.c main/button_gestures.c -o "$tmp/buttons"
 "$tmp/buttons"
+"${CC:-cc}" -std=c11 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I main tests/fw_utils.c -o "$tmp/fw_utils"
+"$tmp/fw_utils"

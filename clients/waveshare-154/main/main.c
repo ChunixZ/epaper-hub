@@ -2,6 +2,7 @@
 #include "board_pins.h"
 #include "asset_store.h"
 #include "display_state.h"
+#include "fw_utils.h"
 #include "ble_bridge.h"
 #include "status_reporting.h"
 #include "bsp_audio.h"
@@ -62,6 +63,7 @@ RTC_DATA_ATTR static int s_shelf_cursor = -1;
 RTC_DATA_ATTR static int s_vocab_idx = 0;
 RTC_DATA_ATTR static bool s_vocab_masked = true;
 RTC_DATA_ATTR static int s_photo_idx = 0;
+RTC_DATA_ATTR static uint8_t s_rtc_standby_idx = 0;
 RTC_DATA_ATTR static bool s_photo_overlay = true;
 RTC_DATA_ATTR static int s_set_idx = 0;
 RTC_DATA_ATTR static int s_group = -1;
@@ -184,15 +186,15 @@ static bool flush_screen(bool force_full, bool allow_invert) {
             return true;
         }
         int limit = s_mode == MODE_CLOCK ? CLOCK_PARTIAL_REFRESH_LIMIT : PARTIAL_REFRESH_LIMIT;
-        // Defer cleanup while scrolling long titles on the bookshelf.
+        // Defer cleanup while scrolling long titles on the bookshelf, with an upper cap to avoid ghosting.
         bool browsing_shelf = s_mode == MODE_BOOK && s_bookshelf_open;
-        full = !browsing_shelf && s_refresh_count > limit;
+        full = browsing_shelf ? (s_refresh_count > 20) : (s_refresh_count > limit);
     }
     diag_set_stage(full ? "EPD_FULL" : "EPD_PART");
     bool ok = full ? bsp_epd_flush_full(s_fb_out) : bsp_epd_flush_partial(s_fb_out);
     if (!ok) s_refresh_count = 0;
     else if (full) s_refresh_count = 1;
-    else if (s_refresh_count <= PARTIAL_REFRESH_LIMIT) s_refresh_count++;
+    else if (s_refresh_count <= 24) s_refresh_count++;
     diag_set_stage("IDLE");
     return ok;
 }
@@ -527,10 +529,9 @@ static bool load_next_standby_cover(void) {
     }
     char target[140] = "/sdcard/photos/standby.epimg";
     if (nsb > 0) {
-        int pick = s_net_cfg.standby_idx % nsb;
+        int pick = s_rtc_standby_idx % nsb;
         snprintf(target, sizeof(target), "/sdcard/photos/%s", files[pick]);
-        s_net_cfg.standby_idx = (uint8_t)((pick + 1) % nsb);
-        net_cfg_save(&s_net_cfg);
+        s_rtc_standby_idx = (uint8_t)((pick + 1) % nsb);
     }
     FILE *sf = fopen(target, "rb");
     bool ok = (sf && fread(s_fb, 1, EPD_BUF_SIZE, sf) == EPD_BUF_SIZE);
@@ -539,10 +540,9 @@ static bool load_next_standby_cover(void) {
         int np = list_dir_entries("/sdcard/photos", ".epimg", s_dir_list, 30, false);
         if (np > 0) {
             sort_name_list(s_dir_list, np);
-            int pick = s_net_cfg.standby_idx % np;
+            int pick = s_rtc_standby_idx % np;
             snprintf(target, sizeof(target), "/sdcard/photos/%s", s_dir_list[pick]);
-            s_net_cfg.standby_idx = (uint8_t)((pick + 1) % np);
-            net_cfg_save(&s_net_cfg);
+            s_rtc_standby_idx = (uint8_t)((pick + 1) % np);
             sf = fopen(target, "rb");
             ok = (sf && fread(s_fb, 1, EPD_BUF_SIZE, sf) == EPD_BUF_SIZE);
             if (sf) fclose(sf);
@@ -1046,11 +1046,12 @@ static void handle_voice_ptt(uint8_t bat_pct, const rtc_datetime_t *dt, bool tap
     if (bsp_audio_init(s_net_cfg.volume_pct)) {
         if (tap_mode) wav_len = bsp_audio_record_wav_tap(wav, max_wav, 6);
         else          wav_len = bsp_audio_record_wav_while_boot_held(wav, max_wav, 8);
+        // Power down ES8311 & audio rail immediately while uploading/waiting for LLM.
+        bsp_audio_deinit();
     }
     bsp_buttons_discard_boot_events();
     if (wav_len == 0) {
         free(wav);
-        bsp_audio_deinit();
         const char *aerr = bsp_audio_last_error();
         char dmsg[28];
         snprintf(dmsg, sizeof(dmsg), "%s pk:%d", (aerr && aerr[0]) ? aerr : "E0", bsp_audio_last_peak());
@@ -1150,8 +1151,11 @@ static bool book_save_pos(const char *book_id, long pos) {
 }
 
 static void book_save_last_id(const char *book_id) {
-    FILE *f = fopen("/sdcard/books/last_book.txt", "w");
-    if (f) { fprintf(f, "%s\n", book_id); fclose(f); }
+    char buf[72];
+    int n = snprintf(buf, sizeof(buf), "%s\n", book_id);
+    if (n > 0 && (size_t)n < sizeof(buf)) {
+        (void)asset_write("/sdcard/books/last_book.txt", buf, (size_t)n);
+    }
 }
 
 static void book_restore_last_idx(char names[][64], int nb) {
@@ -1375,34 +1379,53 @@ static const vocab_card_t BUILTIN_VOCAB[] = {
     {"concise",    "/ken'sais/",     "adj. 简洁明了的",   "Keep replies concise."},
 };
 
+static void copy_utf8_trunc(char *dst, size_t cap, const char *src) {
+    if (!cap) return;
+    if (!src) { dst[0] = 0; return; }
+    size_t len = strnlen(src, cap - 1);
+    while (len && ((uint8_t)src[len] & 0xC0) == 0x80) len--;
+    memcpy(dst, src, len);
+    dst[len] = 0;
+}
+
+static cJSON *parse_vocab_deck_file(void) {
+    if (!bsp_sdcard_is_mounted()) return NULL;
+    FILE *f = fopen("/sdcard/vocab/deck.json", "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long fsz = ftell(f);
+    if (fsz <= 0 || fsz > 65536L) { fclose(f); return NULL; }
+    rewind(f);
+    char *buf = (char *)heap_caps_malloc((size_t)fsz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); return NULL; }
+    size_t n = fread(buf, 1, (size_t)fsz, f);
+    fclose(f);
+    buf[n] = 0;
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    return root;
+}
+
 static int load_vocab_card(int idx, vocab_card_t *out, int *total_out) {
-    FILE *f = bsp_sdcard_is_mounted() ? fopen("/sdcard/vocab/deck.json", "rb") : NULL;
-    if (f) {
-        size_t n = fread(s_http_buf, 1, sizeof(s_http_buf) - 1, f);
-        s_http_buf[n] = 0;
-        fclose(f);
-        cJSON *root = cJSON_Parse(s_http_buf);
-        cJSON *arr = root ? cJSON_GetObjectItem(root, "words") : NULL;
+    cJSON *root = parse_vocab_deck_file();
+    if (root) {
+        cJSON *arr = cJSON_GetObjectItem(root, "words");
         int cnt = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : 0;
         if (cnt > 0) {
-            int i = idx % cnt;
+            int i = ((idx % cnt) + cnt) % cnt;
             cJSON *w = cJSON_GetArrayItem(arr, i);
-            strncpy(out->word, cJSON_GetStringValue(cJSON_GetObjectItem(w, "word")) ?: "", sizeof(out->word) - 1);
-            const char *phonetic = cJSON_GetStringValue(cJSON_GetObjectItem(w, "phonetic")) ?: "";
-            size_t phon_len = strnlen(phonetic, sizeof(out->phon) - 1);
-            while (phon_len && ((uint8_t)phonetic[phon_len] & 0xC0) == 0x80) phon_len--;
-            memcpy(out->phon, phonetic, phon_len);
-            out->phon[phon_len] = 0;
-            strncpy(out->mean, cJSON_GetStringValue(cJSON_GetObjectItem(w, "meaning")) ?: "", sizeof(out->mean) - 1);
-            strncpy(out->ex,   cJSON_GetStringValue(cJSON_GetObjectItem(w, "example")) ?: "", sizeof(out->ex) - 1);
+            copy_utf8_trunc(out->word, sizeof(out->word), cJSON_GetStringValue(cJSON_GetObjectItem(w, "word")));
+            copy_utf8_trunc(out->phon, sizeof(out->phon), cJSON_GetStringValue(cJSON_GetObjectItem(w, "phonetic")));
+            copy_utf8_trunc(out->mean, sizeof(out->mean), cJSON_GetStringValue(cJSON_GetObjectItem(w, "meaning")));
+            copy_utf8_trunc(out->ex,   sizeof(out->ex),   cJSON_GetStringValue(cJSON_GetObjectItem(w, "example")));
             *total_out = cnt;
             cJSON_Delete(root);
             return i;
         }
-        if (root) cJSON_Delete(root);
+        cJSON_Delete(root);
     }
     int cnt = (int)(sizeof(BUILTIN_VOCAB) / sizeof(BUILTIN_VOCAB[0]));
-    int i = idx % cnt;
+    int i = ((idx % cnt) + cnt) % cnt;
     *out = BUILTIN_VOCAB[i];
     *total_out = cnt;
     return i;
@@ -1431,19 +1454,35 @@ static void vocab_mark_mastered(const char *word) {
 }
 
 static void vocab_advance_next(void) {
-    vocab_card_t c = {0};
-    int tot = 1;
-    load_vocab_card(s_vocab_idx, &c, &tot);
-    for (int step = 1; step <= tot && step <= 40; step++) {
-        int cand = (s_vocab_idx + step) % (tot > 0 ? tot : 1);
-        vocab_card_t t = {0};
-        load_vocab_card(cand, &t, &tot);
-        if (!vocab_is_mastered(t.word)) {
+    cJSON *root = parse_vocab_deck_file();
+    cJSON *arr = root ? cJSON_GetObjectItem(root, "words") : NULL;
+    int cnt = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : 0;
+    if (cnt > 0) {
+        for (int step = 1; step <= cnt && step <= 40; step++) {
+            (void)esp_task_wdt_reset();
+            int cand = (s_vocab_idx + step) % cnt;
+            cJSON *w = cJSON_GetArrayItem(arr, cand);
+            const char *word = cJSON_GetStringValue(cJSON_GetObjectItem(w, "word"));
+            if (word && !vocab_is_mastered(word)) {
+                s_vocab_idx = cand;
+                cJSON_Delete(root);
+                return;
+            }
+        }
+        cJSON_Delete(root);
+        s_vocab_idx = (s_vocab_idx + 1) % cnt;
+        return;
+    }
+    if (root) cJSON_Delete(root);
+    int bcnt = (int)(sizeof(BUILTIN_VOCAB) / sizeof(BUILTIN_VOCAB[0]));
+    for (int step = 1; step <= bcnt; step++) {
+        int cand = (s_vocab_idx + step) % bcnt;
+        if (!vocab_is_mastered(BUILTIN_VOCAB[cand].word)) {
             s_vocab_idx = cand;
             return;
         }
     }
-    s_vocab_idx++;
+    s_vocab_idx = (s_vocab_idx + 1) % bcnt;
 }
 
 static void render_mode_vocab(uint8_t bat_pct, const rtc_datetime_t *dt) {
@@ -1776,11 +1815,13 @@ static void render_qr_screen(const char *qr_text, const char *line1, const char 
     gfx_text_ui_center(s_fb, 174, line2, 16, true);
 }
 
-static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, uint8_t bat_pct, bool allow_ble_fallback) {
+static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, uint8_t bat_pct,
+                                    bool allow_ble_fallback, bool report_only) {
     dash_release_transport();
     diag_set_stage("GW_SYNC_WIFI");
     bool report = allow_ble_fallback || status_reporting_due(time(NULL));
     if (report) status_reporting_attempt(time(NULL));
+    s_http_buf[0] = 0;
     bool connected = wifi_connect_for_sync(&s_net_cfg, allow_ble_fallback, s_http_buf, sizeof(s_http_buf));
     if (!connected) {
         if (diag_should_upload_now()) diag_note_upload_failed();
@@ -1788,9 +1829,11 @@ static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, ui
         return false;
     }
 
-    // This narrow device endpoint returns the desired period; older gateways may return 404.
-    if (gw_http_get(&s_net_cfg, "/api/v1/devices/esp32-s3-epaper-154/reporting", s_http_buf, sizeof(s_http_buf))) {
-        cJSON *config = cJSON_Parse(s_http_buf);
+    // Fetch reporting interval into a small stack buffer so the probed /health response
+    // already stored in s_http_buf is preserved without a redundant second GET /health.
+    char rep_buf[256] = {0};
+    if (gw_http_get(&s_net_cfg, "/api/v1/devices/esp32-s3-epaper-154/reporting", rep_buf, sizeof(rep_buf))) {
+        cJSON *config = cJSON_Parse(rep_buf);
         cJSON *minutes = cJSON_GetObjectItemCaseSensitive(config, "interval_minutes");
         if (cJSON_IsNumber(minutes) && minutes->valuedouble == minutes->valueint && minutes->valueint >= 0 &&
             report_interval_valid((unsigned)minutes->valueint)) {
@@ -1799,8 +1842,7 @@ static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, ui
         }
         cJSON_Delete(config);
     }
-    // Preserve the health/time/calendar response used below after the configuration request.
-    bool have_health = gw_http_get(&s_net_cfg, "/api/v1/health", s_http_buf, sizeof(s_http_buf));
+    bool have_health = (s_http_buf[0] != 0) || gw_http_get(&s_net_cfg, "/api/v1/health", s_http_buf, sizeof(s_http_buf));
     char body[320];
     int body_len = snprintf(body, sizeof(body),
              "{\"temp_c\":%.1f,\"hum_pct\":%.0f,\"bat_v\":%.2f,\"bat_pct\":%u,\"mode\":\"%s\",\"usb_powered\":%s,\"fw_ver\":\"%s\",\"wdt\":%u,\"heap_kb\":%u,\"report_interval_minutes\":%u}",
@@ -1844,13 +1886,13 @@ static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, ui
                                    strcmp(dcd, s_daily_cal_date) != 0);
             char new_cal_date[16] = "";
             if (dcd) strncpy(new_cal_date, dcd, sizeof(new_cal_date) - 1);
-            if (need_daily_cal) {
+            if (!report_only && need_daily_cal) {
                 ensure_sd_mounted();
                 if (bsp_sdcard_is_mounted()) {
                     mkdir("/sdcard/photos", 0755);
                     if (gw_http_download_file(&s_net_cfg, "/api/v1/daily/calendar.epimg", "/sdcard/photos/daily_calendar.epimg")) {
                         strncpy(s_daily_cal_date, new_cal_date, sizeof(s_daily_cal_date) - 1);
-                        s_net_cfg.standby_idx = 0; // Show today's fresh tear-off calendar on next lock!
+                        s_rtc_standby_idx = 0; // Show today's fresh tear-off calendar on next lock!
                     }
                 }
             }
@@ -1872,7 +1914,7 @@ static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, ui
     }
 
     record_sync(&s_last_sync, gateway_ts, synced, posted, diag_ok);
-    if (gw_http_get(&s_net_cfg, "/api/v1/weather", s_http_buf, sizeof(s_http_buf))) {
+    if (!report_only && gw_http_get(&s_net_cfg, "/api/v1/weather", s_http_buf, sizeof(s_http_buf))) {
         cJSON *w = cJSON_Parse(s_http_buf);
         if (w && cJSON_IsTrue(cJSON_GetObjectItem(w, "ok"))) {
             const char *city = cJSON_GetStringValue(cJSON_GetObjectItem(w, "city"));
@@ -2064,6 +2106,7 @@ static void run_ota_update_ui(float bat_v, uint8_t bat_pct, const char *expected
         gfx_text_ui_center(s_fb, 110, L("正在重启...", "REBOOTING..."), 16, true);
         flush_screen(true, false);
         vTaskDelay(pdMS_TO_TICKS(800));
+        bsp_sdcard_unmount();
         esp_restart();
     } else {
         report_ota("failed", 0, ota_err[0] ? ota_err : "UPDATE FAILED");
@@ -2144,17 +2187,24 @@ void app_main(void) {
             s_wdt_reset_cnt++;
         }
     }
-    ESP_ERROR_CHECK(nvs_flash_init());
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "Erasing NVS due to %s", esp_err_to_name(nvs_err));
+        diag_logf("NVS_ERASE %d", (int)nvs_err);
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_err);
     diag_set_stage("SENSORS_INIT");
     bsp_sensors_init();
     net_cfg_load(&s_net_cfg);
     status_reporting_load();
-    bsp_led_set(s_net_cfg.led_en != 0);
+    // Keep LED off during silent timer wakes to avoid unnecessary power drain and bedroom glare.
+    bsp_led_set((cause != ESP_SLEEP_WAKEUP_TIMER) && s_net_cfg.led_en != 0);
     gfx_set_pref_font_px(s_net_cfg.book_font_px);
 
-    // Average 3 ADC reads to prevent noise spikes; protect Li-ion cell below 3.40V
-    float bat_v = (bsp_battery_voltage() + bsp_battery_voltage() + bsp_battery_voltage()) / 3.0f;
-    uint8_t bat_pct = bsp_battery_percent();
+    float bat_v = bsp_battery_voltage();
+    uint8_t bat_pct = fw_battery_ocv_pct(bat_v);
     gfx_set_charging(bsp_is_usb_powered());
     if (bat_v > 2.50f && bat_v < 3.40f) {
         ESP_LOGW(TAG, "Battery critically low (%.2fV < 3.40V), graceful power-off", bat_v);
@@ -2184,7 +2234,7 @@ void app_main(void) {
         if (status_reporting_due(time(NULL))) {
             float report_temp = 22.0f, report_humidity = 45.0f;
             read_env_safe(&report_temp, &report_humidity);
-            sync_gateway_background(report_temp, report_humidity, bat_v, bat_pct, false);
+            sync_gateway_background(report_temp, report_humidity, bat_v, bat_pct, false, true);
         }
         wake_event = bsp_buttons_poll(0);
         if (wake_event == BTN_EV_NONE && !bsp_buttons_has_activity()) {
@@ -2272,12 +2322,19 @@ void app_main(void) {
             mode_receipt = 0;
         }
         if (frame_ok) ota_confirm_boot_valid();
-        // Active reading or a long USB/BLE session must not postpone a due report indefinitely.
-        if (s_net_cfg.net_mode != 2 && s_net_cfg.wifi_count && status_reporting_due(time(NULL)) &&
+        // Start BLE before running any interactive due report so cold boot / user wake is responsive.
+        if (user_woke && !ble_started && s_net_cfg.net_mode != 1 && !atomic_load(&s_dash_job.running)) {
+            ble_started = ble_bridge_start();
+            update_ble_status_snapshot(bat_v, bat_pct, temp_c, hum_pct);
+        }
+        // Active reading or a long USB/BLE session must not postpone a due report indefinitely,
+        // but skip blocking the very first interactive frame right after cold boot.
+        if ((!user_woke || idle_rounds > 0) &&
+            s_net_cfg.net_mode != 2 && s_net_cfg.wifi_count && status_reporting_due(time(NULL)) &&
             !atomic_load(&s_dash_job.running)) {
             read_env_safe(&temp_c, &hum_pct);
             bat_v = bsp_battery_voltage();
-            bat_pct = bsp_battery_percent();
+            bat_pct = fw_battery_ocv_pct(bat_v);
             scheduled_sync = true;
         }
         // On a quiet wake, update the visible clock before attempting network I/O.
@@ -2285,22 +2342,17 @@ void app_main(void) {
             scheduled_sync = false;
             wake_event = bsp_buttons_poll(0);
             if (wake_event == BTN_EV_NONE && !bsp_buttons_has_activity()) {
-                bool connected = sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, false);
+                bool connected = sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, false, false);
                 if (connected && s_mode == MODE_CLOCK) continue;
             }
         }
         if (s_mode == MODE_DASHBOARD && !dash_start_fetch(user_woke)) continue;
-        // The dashboard can try Wi-Fi first and start BLE itself if it falls back.
-        if (user_woke && !ble_started && s_net_cfg.net_mode != 1 && !atomic_load(&s_dash_job.running)) {
-            ble_started = ble_bridge_start();
-            update_ble_status_snapshot(bat_v, bat_pct, temp_c, hum_pct);
-        }
 
-        // Short 1.8s window on automatic timer wake (clock or photo slideshow);
+        // Short 120ms settle window on automatic timer wake (buttons wake immediately via EXT1);
         // smooth 1.1s horizontal scroll tick on long bookshelf titles;
         // 400ms BLE reverse-push polling slice while interactive BLE is enabled!
         uint32_t max_idle_ms = ((s_mode == MODE_CLOCK || s_mode == MODE_PHOTO) && !user_woke)
-                               ? 1800U : ((uint32_t)s_net_cfg.sleep_sec * 1000U);
+                               ? 120U : ((uint32_t)s_net_cfg.sleep_sec * 1000U);
         bool scrolling_shelf = browsing_shelf && s_shelf_scroll_cp < s_shelf_max_scroll;
         bool ble_listen = (user_woke && s_net_cfg.net_mode != 1);
 
@@ -2437,7 +2489,7 @@ void app_main(void) {
                         read_env_safe(&temp_c, &hum_pct);
                         bat_v = bsp_battery_voltage();
                         bat_pct = bsp_battery_percent();
-                        bool ok = sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, true);
+                        bool ok = sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, true, false);
                         update_ble_status_snapshot(bat_v, bat_pct, temp_c, hum_pct);
                         ble_bridge_ack_remote(rcmd.request_id, ok, ok ? "applied" : "failed");
                         continue;
@@ -2505,7 +2557,7 @@ void app_main(void) {
             else if (ev == BTN_EV_BOOT_LONG) {
                 draw_clock_footer(L("正在同步天气时间...", "SYNCING..."));
                 flush_screen(false, true);
-                sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, true);
+                sync_gateway_background(temp_c, hum_pct, bat_v, bat_pct, true, false);
                 continue;
             } else { read_env_safe(&temp_c, &hum_pct); bsp_rtc_get_time(&dt); }
         } else if (s_mode == MODE_DASHBOARD) {
@@ -2613,6 +2665,7 @@ void app_main(void) {
                         render_qr_screen("WIFI:T:nopass;S:ePaper-Setup;;", "AP: ePaper-Setup", "http://192.168.4.1");
                         flush_screen(true, false);
                         wifi_start_portal_blocking(&s_net_cfg, 300);
+                        bsp_sdcard_unmount();
                         esp_restart();
                     } else {
                         render_qr_screen(s_net_cfg.gateway_url, s_net_cfg.gateway_url, L("长按BOOT重配网", "Long BOOT: Re-WiFi"));
@@ -2622,6 +2675,7 @@ void app_main(void) {
                             render_qr_screen("WIFI:T:nopass;S:ePaper-Setup;;", "AP: ePaper-Setup", "http://192.168.4.1");
                             flush_screen(true, false);
                             wifi_start_portal_blocking(&s_net_cfg, 300);
+                            bsp_sdcard_unmount();
                             esp_restart();
                         }
                     }
@@ -2752,13 +2806,7 @@ void app_main(void) {
         if (s_net_cfg.night_saver && dt.hour >= 0 && dt.hour < 7 && interval_m < 15) {
             interval_m = 15;
         }
-        if (interval_m == 1) {
-            uint64_t rem = (uint64_t)(60 - (dt.second % 60));
-            if (rem < 2) rem += 60;
-            sleep_s = rem + 1; // Wake cleanly at :01 of every minute
-        } else {
-            sleep_s = (uint64_t)interval_m * 60ULL;
-        }
+        sleep_s = fw_clock_sleep_seconds(interval_m, dt.second);
     } else if (s_mode == MODE_PHOTO && s_net_cfg.photo_interval_min > 0) {
         sleep_s = (uint64_t)s_net_cfg.photo_interval_min * 60ULL;
     }

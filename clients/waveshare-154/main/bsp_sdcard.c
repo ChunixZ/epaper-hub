@@ -33,4 +33,11 @@ bool bsp_sdcard_mount(void) {
     return true;
 }
 
+void bsp_sdcard_unmount(void) {
+    if (!s_card) return;
+    esp_vfs_fat_sdcard_unmount(SDCARD_MOUNT_POINT, s_card);
+    s_card = NULL;
+    ESP_LOGI(TAG, "TF card unmounted");
+}
+
 bool bsp_sdcard_is_mounted(void) { return s_card != NULL; }

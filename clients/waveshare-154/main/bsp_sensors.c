@@ -1,6 +1,7 @@
 #include "bsp_sensors.h"
 #include "board_pins.h"
 #include "bsp_power.h"
+#include "fw_utils.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -58,10 +59,15 @@ bool bsp_shtc3_read(float *temp_c, float *hum_pct) {
         if (attempt > 0) vTaskDelay(pdMS_TO_TICKS(12));
         if (i2c_master_transmit(s_shtc3, wake, 2, 100) != ESP_OK) continue;
         vTaskDelay(pdMS_TO_TICKS(2));
-        if (i2c_master_transmit(s_shtc3, meas, 2, 100) != ESP_OK) continue;
-        vTaskDelay(pdMS_TO_TICKS(20));
-        if (i2c_master_receive(s_shtc3, buf, 6, 100) != ESP_OK) continue;
-        i2c_master_transmit(s_shtc3, sleep, 2, 100);
+        bool ok_i2c = (i2c_master_transmit(s_shtc3, meas, 2, 100) == ESP_OK);
+        if (ok_i2c) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            ok_i2c = (i2c_master_receive(s_shtc3, buf, 6, 100) == ESP_OK);
+        }
+        // Always put SHTC3 back to sleep once woken (~0.3 uA vs ~270 uA).
+        (void)i2c_master_transmit(s_shtc3, sleep, 2, 100);
+        if (!ok_i2c) continue;
+        if (fw_shtc3_crc8(buf, 2) != buf[2] || fw_shtc3_crc8(buf + 3, 2) != buf[5]) continue;
 
         uint16_t raw_t = ((uint16_t)buf[0] << 8) | buf[1];
         uint16_t raw_h = ((uint16_t)buf[3] << 8) | buf[4];
@@ -83,13 +89,22 @@ bool bsp_rtc_get_time(rtc_datetime_t *dt) {
     uint8_t reg = 0x04;
     uint8_t buf[7] = {0};
     if (i2c_master_transmit_receive(s_rtc, &reg, 1, buf, 7, 100) != ESP_OK) return false;
-    dt->second  = bcd2dec(buf[0] & 0x7F);
-    dt->minute  = bcd2dec(buf[1] & 0x7F);
-    dt->hour    = bcd2dec(buf[2] & 0x3F);
-    dt->day     = bcd2dec(buf[3] & 0x3F);
-    dt->weekday = buf[4] & 0x07;
-    dt->month   = bcd2dec(buf[5] & 0x1F);
-    dt->year    = 2000 + bcd2dec(buf[6]);
+    // PCF85063 bit 7 of seconds register is Oscillator Stop (OS): time is invalid if set.
+    if (buf[0] & 0x80) return false;
+    rtc_datetime_t cand = {
+        .second  = bcd2dec(buf[0] & 0x7F),
+        .minute  = bcd2dec(buf[1] & 0x7F),
+        .hour    = bcd2dec(buf[2] & 0x3F),
+        .day     = bcd2dec(buf[3] & 0x3F),
+        .weekday = buf[4] & 0x07,
+        .month   = bcd2dec(buf[5] & 0x1F),
+        .year    = 2000 + bcd2dec(buf[6]),
+    };
+    if (cand.second > 59 || cand.minute > 59 || cand.hour > 23 ||
+        cand.month < 1 || cand.month > 12 || cand.day < 1 || cand.day > 31) {
+        return false;
+    }
+    *dt = cand;
     return true;
 }
 

@@ -145,6 +145,46 @@ static bool epd_core_init(void) {
     return true;
 }
 
+static void epd_configure_pins_active(void) {
+    gpio_config_t out = {
+        .mode = GPIO_MODE_OUTPUT,
+        .pin_bit_mask = (1ULL << EPD_PIN_RST) | (1ULL << EPD_PIN_DC) | (1ULL << EPD_PIN_CS),
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    };
+    gpio_config(&out);
+    gpio_config_t in = {
+        .mode = GPIO_MODE_INPUT,
+        .pin_bit_mask = (1ULL << EPD_PIN_BUSY),
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    };
+    gpio_config(&in);
+    gpio_set_level(EPD_PIN_CS, 1);
+    gpio_set_level(EPD_PIN_RST, 1);
+}
+
+static void epd_configure_pins_unpowered(void) {
+    // Prevent back-powering SSD1681 through ESD diodes after cutting PIN_EPD_PWR.
+    gpio_config_t out = {
+        .mode = GPIO_MODE_OUTPUT,
+        .pin_bit_mask = (1ULL << EPD_PIN_RST) | (1ULL << EPD_PIN_DC) | (1ULL << EPD_PIN_CS),
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    };
+    gpio_config(&out);
+    gpio_set_level(EPD_PIN_CS, 0);
+    gpio_set_level(EPD_PIN_DC, 0);
+    gpio_set_level(EPD_PIN_RST, 0);
+    gpio_config_t in = {
+        .mode = GPIO_MODE_INPUT,
+        .pin_bit_mask = (1ULL << EPD_PIN_BUSY),
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    };
+    gpio_config(&in);
+}
+
 void bsp_epd_init_bus(void) {
     if (s_spi) return;
     spi_bus_config_t buscfg = {
@@ -163,21 +203,7 @@ void bsp_epd_init_bus(void) {
         .queue_size = 4,
     };
     ESP_ERROR_CHECK(spi_bus_add_device(EPD_SPI_HOST, &devcfg, &s_spi));
-
-    gpio_config_t out = {
-        .mode = GPIO_MODE_OUTPUT,
-        .pin_bit_mask = (1ULL << EPD_PIN_RST) | (1ULL << EPD_PIN_DC) | (1ULL << EPD_PIN_CS),
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-    };
-    gpio_config(&out);
-    gpio_config_t in = {
-        .mode = GPIO_MODE_INPUT,
-        .pin_bit_mask = (1ULL << EPD_PIN_BUSY),
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-    };
-    gpio_config(&in);
-    gpio_set_level(EPD_PIN_CS, 1);
-    gpio_set_level(EPD_PIN_RST, 1);
+    epd_configure_pins_active();
 }
 
 bool bsp_epd_has_rtc_prev_frame(void) {
@@ -225,8 +251,10 @@ bool bsp_epd_flush_full(const uint8_t *fb_5000) {
     bsp_epd_init_bus();
     if (!s_epd_powered) {
         bsp_epd_power(true);
+        delay_ms_safe(5);
+        epd_configure_pins_active();
         s_epd_powered = true;
-        delay_ms_safe(15);
+        delay_ms_safe(10);
     }
     s_epd_in_partial = false;
 
@@ -253,9 +281,11 @@ bool bsp_epd_flush_partial(const uint8_t *fb_5000) {
         // Cold wake from Deep Sleep: power up EPD and enter partial mode directly
         // (epd_enter_partial_mode resets SSD1681 and restores Old RAM 0x26 from RTC Slow RAM)
         bsp_epd_power(true);
+        delay_ms_safe(5);
+        epd_configure_pins_active();
         s_epd_powered = true;
         s_epd_in_partial = false;
-        delay_ms_safe(15);
+        delay_ms_safe(10);
     }
     if (!s_epd_in_partial && !epd_enter_partial_mode()) return epd_refresh_failed();
 
@@ -284,6 +314,7 @@ void bsp_epd_shutdown(void) {
             diag_logf("EPD_OFF_BUSY");
         }
     }
+    epd_configure_pins_unpowered();
     bsp_epd_power(false);
     s_epd_powered = false;
     s_epd_in_partial = false;

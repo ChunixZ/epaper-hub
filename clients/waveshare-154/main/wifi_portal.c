@@ -1,6 +1,7 @@
 #include "wifi_portal.h"
 #include "wifi_select.h"
 #include "asset_store.h"
+#include "fw_utils.h"
 #include "media_sync.h"
 #include "board_pins.h"
 #include "ble_bridge.h"
@@ -318,7 +319,7 @@ static const char *PORTAL_HTML =
     "document.getElementById('st-sd').textContent=(d.sd_ok?'TF卡已挂载':'未插TF卡')+' / '+(d.ssid||'未配网');"
     "if(d.ssid)document.getElementById('f-ssid').value=d.ssid;"
     "if(d.gw)document.getElementById('f-gw').value=d.gw;"
-    "if(d.tok)document.getElementById('f-tok').value=d.tok;"
+    "if(d.tok_set)document.getElementById('f-tok').placeholder='已配置（留空保持不变）';"
     "document.getElementById('f-lang').value=String(d.lang);"
     "document.getElementById('f-fpx').value=String(d.fpx);"
     "document.getElementById('f-tbar').value=String(d.tbar);"
@@ -326,12 +327,12 @@ static const char *PORTAL_HTML =
     "document.getElementById('f-slps').value=String(d.slps);"
     "document.getElementById('f-led').value=String(d.led);}catch(e){}}"
     "async function scanWifi(){var b=document.getElementById('scan-btn'),box=document.getElementById('scan-box');"
-    "b.disabled=true;b.textContent='扫描中...';box.innerHTML='<div class=\"scan-row\" style=\"color:var(--mut)\">正在扫描 2.4GHz 信号，请稍候 2 秒...</div>';"
-    "try{var r=await fetch('/api/scan');var arr=await r.json();"
-    "box.innerHTML=arr.length?arr.map(function(x){var s=x.ssid.replace(/&/g,'&amp;').replace(/</g,'&lt;');"
-    "var q=x.ssid.replace(/\\\\/g,'\\\\\\\\').replace(/'/g,\"\\\\'\");"
-    "return '<div class=\"scan-row\" onclick=\"pick(\\''+q+'\\')\"><b>'+s+'</b><span class=\"rssi\">'+x.auth+' · '+x.rssi+' dBm</span></div>';}).join(''):"
-    "'<div class=\"scan-row\" style=\"color:var(--mut)\">未扫到 2.4G 热点，请重试</div>';}catch(e){box.innerHTML='<div class=\"scan-row\">扫描失败</div>';}"
+    "b.disabled=true;b.textContent='扫描中...';box.textContent='正在扫描 2.4GHz 信号，请稍候 2 秒...';"
+    "try{var r=await fetch('/api/scan');var arr=await r.json();box.textContent='';"
+    "if(!arr.length){var e=document.createElement('div');e.className='scan-row';e.style.color='var(--mut)';e.textContent='未扫到 2.4G 热点，请重试';box.appendChild(e);}"
+    "else{arr.forEach(function(x){var row=document.createElement('div');row.className='scan-row';row.addEventListener('click',function(){pick(x.ssid);});"
+    "var bEl=document.createElement('b');bEl.textContent=x.ssid;var sp=document.createElement('span');sp.className='rssi';sp.textContent=x.auth+' · '+x.rssi+' dBm';"
+    "row.appendChild(bEl);row.appendChild(sp);box.appendChild(row);});}}catch(e){box.textContent='扫描失败';}"
     "b.disabled=false;b.textContent='重新扫描';}"
     "function onSave(){var m=document.getElementById('msg');m.style.display='block';m.textContent='正在写入 NVS 并重启连接 Wi-Fi，请切回家庭 Wi-Fi...';document.getElementById('save-btn').disabled=true;return true;}"
     "async function rebootDev(){if(!confirm('确认重启设备？'))return;await fetch('/api/reboot',{method:'POST'});var m=document.getElementById('msg');m.style.display='block';m.textContent='设备正在重启...';}"
@@ -411,7 +412,7 @@ static esp_err_t portal_api_status(httpd_req_t *req) {
     if (s_portal_cfg) {
         cJSON_AddStringToObject(root, "ssid", s_portal_cfg->ssid);
         cJSON_AddStringToObject(root, "gw", s_portal_cfg->gateway_url);
-        cJSON_AddStringToObject(root, "tok", s_portal_cfg->device_token);
+        cJSON_AddBoolToObject(root, "tok_set", s_portal_cfg->device_token[0] != 0);
         cJSON_AddNumberToObject(root, "lang", s_portal_cfg->lang);
         cJSON_AddNumberToObject(root, "fpx", s_portal_cfg->book_font_px);
         cJSON_AddNumberToObject(root, "tbar", s_portal_cfg->topbar_on);
@@ -478,20 +479,33 @@ static esp_err_t portal_post(httpd_req_t *req) {
         used += n;
     }
     app_net_cfg_t next = *s_portal_cfg;
-    char new_ssid[33] = {0}, new_pass[65] = {0}, num_s[16] = {0};
+    char new_ssid[33] = {0}, new_pass[65] = {0}, new_tok[65] = {0}, num_s[16] = {0};
     if (memchr(buf, 0, used) ||
         !parse_kv(buf, "ssid", new_ssid, sizeof(new_ssid)) || !new_ssid[0] ||
         !parse_kv(buf, "pass", new_pass, sizeof(new_pass)) ||
         !parse_kv(buf, "gw", next.gateway_url, sizeof(next.gateway_url)) || !next.gateway_url[0] ||
-        !parse_kv(buf, "tok", next.device_token, sizeof(next.device_token)))
+        !parse_kv(buf, "tok", new_tok, sizeof(new_tok)))
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing, invalid or oversized field");
+    if (new_tok[0]) {
+        strncpy(next.device_token, new_tok, sizeof(next.device_token) - 1);
+        next.device_token[sizeof(next.device_token) - 1] = 0;
+    }
     net_cfg_wifi_upsert(&next, new_ssid, new_pass, new_pass[0] != 0, true);
-    if (parse_kv(buf, "lang", num_s, sizeof(num_s))) next.lang = (uint8_t)atoi(num_s);
-    if (parse_kv(buf, "fpx",  num_s, sizeof(num_s))) next.book_font_px = (uint8_t)atoi(num_s);
-    if (parse_kv(buf, "tbar", num_s, sizeof(num_s))) next.topbar_on = (uint8_t)atoi(num_s);
-    if (parse_kv(buf, "dark", num_s, sizeof(num_s))) next.dark_mode = (uint8_t)atoi(num_s);
-    if (parse_kv(buf, "slps", num_s, sizeof(num_s))) next.sleep_sec = (uint8_t)atoi(num_s);
-    if (parse_kv(buf, "led",  num_s, sizeof(num_s))) next.led_en = (uint8_t)atoi(num_s);
+    if (parse_kv(buf, "lang", num_s, sizeof(num_s))) {
+        int v = atoi(num_s);
+        if (v == 0 || v == 1) next.lang = (uint8_t)v;
+    }
+    if (parse_kv(buf, "fpx",  num_s, sizeof(num_s))) {
+        int v = atoi(num_s);
+        if (v == 16 || v == 20 || v == 24) next.book_font_px = (uint8_t)v;
+    }
+    if (parse_kv(buf, "tbar", num_s, sizeof(num_s))) next.topbar_on = atoi(num_s) ? 1 : 0;
+    if (parse_kv(buf, "dark", num_s, sizeof(num_s))) next.dark_mode = atoi(num_s) ? 1 : 0;
+    if (parse_kv(buf, "slps", num_s, sizeof(num_s))) {
+        int v = atoi(num_s);
+        if (v >= 10 && v <= 180) next.sleep_sec = (uint8_t)v;
+    }
+    if (parse_kv(buf, "led",  num_s, sizeof(num_s))) next.led_en = atoi(num_s) ? 1 : 0;
     if (!net_cfg_save(&next))
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Save failed. Please retry.");
     *s_portal_cfg = next;
@@ -770,7 +784,7 @@ bool gw_http_stream_play_pcm(const app_net_cfg_t *cfg, const char *path, uint8_t
     }
     char url[256];
     snprintf(url, sizeof(url), "%s%s", cfg->gateway_url, path);
-    esp_http_client_config_t hcfg = {.url = url, .timeout_ms = 12000};
+    esp_http_client_config_t hcfg = {.url = url, .timeout_ms = 12000, .disable_auto_redirect = true};
     esp_http_client_handle_t cli = esp_http_client_init(&hcfg);
     if (!cli) return false;
     if (cfg->device_token[0]) esp_http_client_set_header(cli, "X-Device-Token", cfg->device_token);
@@ -784,11 +798,14 @@ bool gw_http_stream_play_pcm(const app_net_cfg_t *cfg, const char *path, uint8_t
             bsp_audio_pa_enable(true);
             vTaskDelay(pdMS_TO_TICKS(30));
             uint8_t buf[2048];
+            int16_t pcm_out[1025];
+            fw_pcm_carry_t carry = {0};
             while (1) {
                 (void)esp_task_wdt_reset();
                 int r = esp_http_client_read(cli, (char *)buf, sizeof(buf));
                 if (r <= 0) break;
-                bsp_audio_play_pcm_mono((const int16_t *)buf, (size_t)(r / 2));
+                size_t samples = fw_pcm_frame_bytes(&carry, buf, (size_t)r, pcm_out, 1025);
+                if (samples > 0) bsp_audio_play_pcm_mono(pcm_out, samples);
             }
             vTaskDelay(pdMS_TO_TICKS(40));
             bsp_audio_pa_enable(false);
@@ -811,7 +828,7 @@ static bool download_part(const void *context, const char *path, const char *dst
     char url[256];
     snprintf(url, sizeof(url), "%s%s", cfg->gateway_url, path);
     // CRITICAL: Keep single read timeout (12s) strictly below 30s TWDT (was 35s!)
-    esp_http_client_config_t hcfg = {.url = url, .timeout_ms = 12000};
+    esp_http_client_config_t hcfg = {.url = url, .timeout_ms = 12000, .disable_auto_redirect = true};
     esp_http_client_handle_t cli = esp_http_client_init(&hcfg);
     if (!cli) return false;
     if (cfg->device_token[0]) esp_http_client_set_header(cli, "X-Device-Token", cfg->device_token);
@@ -880,6 +897,7 @@ static const char *manifest_digest(cJSON *item) {
 }
 
 static bool sync_photo(const app_net_cfg_t *cfg, cJSON *photos, const char *fn, const char *dst, int *synced) {
+    if (!fw_safe_segment(fn, 96)) return false;
     media_item_t photo = {.dst = dst, .size = EPD_BUF_SIZE};
     cJSON *entry;
     cJSON_ArrayForEach(entry, photos) {
@@ -890,7 +908,8 @@ static bool sync_photo(const app_net_cfg_t *cfg, cJSON *photos, const char *fn, 
         }
     }
     char api[160];
-    snprintf(api, sizeof(api), "/api/v1/sync/photo/%s", fn);
+    int n = snprintf(api, sizeof(api), "/api/v1/sync/photo/%s", fn);
+    if (n <= 0 || (size_t)n >= sizeof(api)) return false;
     return media_sync(&photo, download_part, cfg, api, synced);
 }
 
@@ -905,10 +924,11 @@ static bool sync_photo_list(const app_net_cfg_t *cfg, cJSON *photos, cJSON *item
     for (int i = 0; i < count && i < (standby ? 20 : 30); ++i) {
         cJSON *item = cJSON_GetArrayItem(items, i);
         const char *fn = cJSON_GetStringValue(standby ? item : cJSON_GetObjectItem(item, "file"));
-        if (!fn || !fn[0]) { ok = false; continue; }
+        if (!fw_safe_segment(fn, 96)) { ok = false; continue; }
         char dst[160];
-        snprintf(dst, sizeof(dst), "/sdcard/photos/%s", fn);
-        if (!sync_photo(cfg, photos, fn, dst, synced) || fprintf(list, "%s\n", fn) < 0) ok = false;
+        int dn = snprintf(dst, sizeof(dst), "/sdcard/photos/%s", fn);
+        if (dn <= 0 || (size_t)dn >= sizeof(dst) ||
+            !sync_photo(cfg, photos, fn, dst, synced) || fprintf(list, "%s\n", fn) < 0) ok = false;
     }
     if (asset_close(list) && ok && asset_commit(&path)) return true;
     remove(path.part);
@@ -961,14 +981,19 @@ int gw_sync_all_assets(app_net_cfg_t *cfg, char *status_msg, size_t status_len, 
             for (int i = 0; i < nb && i < 30; i++) {
                 cJSON *b = cJSON_GetArrayItem(books, i);
                 const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(b, "id"));
-                if (!id) continue;
+                if (!fw_safe_segment(id, 64)) { failures++; continue; }
                 char dir[128], dst[160], api[160], meta[160];
-                snprintf(dir, sizeof(dir), "/sdcard/books/%s", id);
+                int n1 = snprintf(dir, sizeof(dir), "/sdcard/books/%s", id);
+                int n2 = snprintf(dst, sizeof(dst), "%s/content.txt", dir);
+                int n3 = snprintf(api, sizeof(api), "/api/v1/sync/book/%s/content.txt", id);
+                int n4 = snprintf(meta, sizeof(meta), "%s/meta.json", dir);
+                if (n1 <= 0 || (size_t)n1 >= sizeof(dir) || n2 <= 0 || (size_t)n2 >= sizeof(dst) ||
+                    n3 <= 0 || (size_t)n3 >= sizeof(api) || n4 <= 0 || (size_t)n4 >= sizeof(meta)) {
+                    failures++;
+                    continue;
+                }
                 mkdir(dir, 0755);
-                snprintf(dst, sizeof(dst), "%s/content.txt", dir);
-                snprintf(api, sizeof(api), "/api/v1/sync/book/%s/content.txt", id);
                 // The manifest contains the complete meta.json for this exact revision.
-                snprintf(meta, sizeof(meta), "%s/meta.json", dir);
                 char *json = cJSON_PrintUnformatted(b);
                 media_item_t book = {.dst = dst, .size = manifest_size(b, "size_bytes"),
                                      .sha256 = manifest_digest(b), .meta_path = meta, .meta_json = json};
@@ -987,10 +1012,14 @@ int gw_sync_all_assets(app_net_cfg_t *cfg, char *status_msg, size_t status_len, 
                 for (int j = 0; j < ns; j++) {
                     cJSON *sz = cJSON_GetArrayItem(sizes, j);
                     const char *fn = cJSON_GetStringValue(cJSON_GetObjectItem(sz, "file"));
-                    if (!fid || !fn) continue;
+                    if (!fw_safe_segment(fid, 64) || !fw_safe_segment(fn, 96)) { failures++; continue; }
                     char dst[160], api[160];
-                    snprintf(dst, sizeof(dst), "/sdcard/fonts/%s", fn);
-                    snprintf(api, sizeof(api), "/api/v1/sync/font/%s/%s", fid, fn);
+                    int dn = snprintf(dst, sizeof(dst), "/sdcard/fonts/%s", fn);
+                    int an = snprintf(api, sizeof(api), "/api/v1/sync/font/%s/%s", fid, fn);
+                    if (dn <= 0 || (size_t)dn >= sizeof(dst) || an <= 0 || (size_t)an >= sizeof(api)) {
+                        failures++;
+                        continue;
+                    }
                     if (!download_asset(cfg, api, dst, manifest_size(sz, "bytes"), true, &synced)) failures++;
                 }
             }
@@ -1049,14 +1078,16 @@ int gw_sync_all_assets(app_net_cfg_t *cfg, char *status_msg, size_t status_len, 
         }
         cJSON_Delete(root);
     }
-    if (!manifest_ok) failures++;
-
-    // 5. Always refresh vocab deck JSON (honors on-device vocab_deck selection!)
-    if (progress_cb) progress_cb("4/4 同步单词本...");
-    static const char *DECK_IDS[8] = {"oxford", "ielts", "toefl", "cet4", "cet6", "kaoyan", "gre", "daily"};
-    char vapi[64];
-    snprintf(vapi, sizeof(vapi), "/api/v1/vocab/deck?deck=%s", DECK_IDS[cfg->vocab_deck % 8]);
-    if (!download_asset(cfg, vapi, "/sdcard/vocab/deck.json", 0, false, &synced)) failures++;
+    if (!manifest_ok) {
+        failures++;
+    } else {
+        // 5. Refresh vocab deck JSON (honors on-device vocab_deck selection!)
+        if (progress_cb) progress_cb("4/4 同步单词本...");
+        static const char *DECK_IDS[8] = {"oxford", "ielts", "toefl", "cet4", "cet6", "kaoyan", "gre", "daily"};
+        char vapi[64];
+        snprintf(vapi, sizeof(vapi), "/api/v1/vocab/deck?deck=%s", DECK_IDS[cfg->vocab_deck % 8]);
+        if (!download_asset(cfg, vapi, "/sdcard/vocab/deck.json", 0, false, &synced)) failures++;
+    }
 
     free(manifest_buf);
     wifi_disconnect();

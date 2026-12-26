@@ -98,6 +98,7 @@ bool ota_perform_update(const app_net_cfg_t *cfg, const ota_info_t *info,
         .url = url,
         .timeout_ms = 20000,
         .buffer_size = 4096,
+        .disable_auto_redirect = true,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&hcfg);
     if (!cli) {
@@ -223,7 +224,7 @@ bool ota_perform_update(const app_net_cfg_t *cfg, const ota_info_t *info,
         if (err_out) snprintf(err_out, err_len, "SIZE MISMATCH");
         ok = false;
     }
-    if (ok && info && info->sha256[0] && !sha256_hex_equal(digest, info->sha256)) {
+    if (ok && (!info || !info->sha256[0] || !sha256_hex_equal(digest, info->sha256))) {
         if (err_out) snprintf(err_out, err_len, "SHA256 ERR");
         ok = false;
     }
@@ -366,7 +367,7 @@ bool ota_perform_update_ble(const app_net_cfg_t *cfg, const ota_info_t *info,
         if (err_out) snprintf(err_out, err_len, "READ MISMATCH");
         ok = false;
     }
-    if (ok && info && info->sha256[0] && !sha256_hex_equal(digest, info->sha256)) {
+    if (ok && (!info || !info->sha256[0] || !sha256_hex_equal(digest, info->sha256))) {
         if (err_out) snprintf(err_out, err_len, "SHA256 ERR");
         ok = false;
     }
