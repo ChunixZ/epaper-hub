@@ -349,7 +349,7 @@ class MijiaService:
             await asyncio.to_thread(_do)
 
             if exact_id:
-                # Keep X4 controls disarmed until a fresh reading confirms the state.
+                # Keep exact-ID controls disarmed until a fresh reading confirms the state.
                 target["on"] = None
                 target["summary"] = "等待状态更新"
             else:

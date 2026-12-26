@@ -7,8 +7,22 @@ const browser = await chromium.launch({ channel: "chrome" });
 const errors = [];
 try {
   for (const width of [390, 1280]) {
-    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const context = await browser.newContext({ viewport: { width, height: 844 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
+    const picker = page.getByLabel("界面主题", { exact: true });
+    async function checkTheme(choice, resolved) {
+      await page.waitForFunction((scheme) => getComputedStyle(document.documentElement).colorScheme === scheme, resolved);
+      assert.equal(await picker.inputValue(), choice);
+      const { foreground, background } = await page.locator(".card:visible").first().evaluate((card) => {
+        const style = getComputedStyle(card);
+        const brightness = (color) => color.match(/\d+/g).slice(0, 3).reduce((sum, channel) => sum + Number(channel), 0) / 3;
+        return { foreground: brightness(style.color), background: brightness(style.backgroundColor) };
+      });
+      assert(resolved === "dark" ? foreground > background + 100 : background > foreground + 100);
+      assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    }
+    await page.emulateMedia({ colorScheme: "dark" });
     page.on("pageerror", (e) => errors.push(e.message));
     const reply = (pattern, json) => page.route("**/api/" + pattern, (r) => r.fulfill({ json }));
     await reply("admin/devices", {
@@ -53,6 +67,13 @@ try {
       });
     });
     await page.goto(base, { waitUntil: "networkidle" });
+    await checkTheme("system", "dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    await checkTheme("system", "light");
+    await picker.selectOption("dark");
+    await checkTheme("dark", "dark");
+    await page.reload({ waitUntil: "networkidle" });
+    await checkTheme("dark", "dark");
     const overview = page.locator("#page-overview");
     assert.match(await overview.innerText(), /设备领先/);
     assert.match(await overview.innerText(), /0%/);
@@ -63,6 +84,12 @@ try {
     assert((await overview.innerText()).includes("fixture-token"));
     await overview.getByText(/布局演示/).click();
     await overview.locator("canvas").waitFor();
+    const canvas = overview.locator("canvas");
+    const pixels = await canvas.evaluate((c) => c.toDataURL());
+    await picker.selectOption("light");
+    await checkTheme("light", "light");
+    assert.equal(await canvas.evaluate((c) => c.toDataURL()), pixels);
+    await picker.selectOption("dark");
     await reply("admin/x4-study", {
       deck: "toefl",
       total: 4268,
@@ -77,7 +104,7 @@ try {
       if (r.request().method() === "PUT") frame = r.request().postDataJSON();
       return r.fulfill({ json: { config: frame, photos: [{ id: "mountain", title: "山与海" }] } });
     });
-    for (const id of ["devices", "books", "mijia", "vocab", "photos", "ota", "overview"]) {
+    for (const id of ["devices", "books", "mijia", "vocab", "photos", "ota", "lan", "ai", "modes", "overview"]) {
       if (width < 860) await page.locator(".mobile-nav").selectOption(id);
       else await page.locator('.nav [href="#' + id + '"]').click();
       await page.locator("#page-" + id).waitFor();
@@ -183,20 +210,43 @@ try {
     await page.route("**/api/admin/overview", (r) => r.fulfill({ status: 401, body: "401" }));
     await page.reload({ waitUntil: "networkidle" });
     await page.locator("input[name=password]").waitFor();
+    await checkTheme("dark", "dark");
+    await picker.selectOption("system");
+    await checkTheme("system", "light");
+    const secondTab = await context.newPage();
+    await secondTab.route("**/api/**", (r) => r.fulfill({ status: 401 }));
+    await secondTab.goto(base);
+    await secondTab.getByLabel("界面主题").selectOption("dark");
+    await checkTheme("dark", "dark");
+    await secondTab.getByLabel("界面主题").selectOption("system");
+    await checkTheme("system", "light");
+    await secondTab.close();
     await page.route("**/api/v1/kiosk/snapshot", (r) =>
       r.fulfill({ json: { ts: 1000, mijia_logged_in: true, mijia: [{ name: "lamp", did: "1" }] } }),
     );
     await page.goto(base + "/kiosk?public=1", { waitUntil: "networkidle" });
+    await checkTheme("dark", "dark");
+    await picker.selectOption("light");
+    await checkTheme("light", "light");
+    assert.equal(await page.evaluate(() => localStorage.getItem("admin_theme")), "system");
     assert.equal(await page.locator(".ai-form").count(), 0);
     assert(await page.locator(".dev-card").isDisabled());
     await page.route("**/api/v1/kiosk/snapshot", (r) => r.abort());
     await page.clock.install();
     await page.reload({ waitUntil: "networkidle" });
+    await checkTheme("light", "light");
     assert.match(await page.locator(".brand").innerText(), /连接中断/);
     await page.route("**/api/v1/kiosk/snapshot", (r) => r.fulfill({ status: 401 }));
     await page.clock.fastForward(16000);
     await page.getByText(/设备令牌无效/).waitFor();
-    await page.close();
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage blocked", "SecurityError"); } });
+    });
+    await page.goto(base + "/kiosk?public=1");
+    await checkTheme("dark", "dark");
+    await picker.selectOption("light");
+    await checkTheme("light", "light");
+    await context.close();
     console.log(width + " px passed");
   }
   assert.deepEqual(errors, []);

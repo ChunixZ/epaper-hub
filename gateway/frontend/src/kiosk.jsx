@@ -1,3 +1,4 @@
+import ThemePicker from "./ThemePicker";
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 
@@ -62,11 +63,6 @@ function Kiosk() {
   const [data, set] = useState({}),
     [status, info] = useState("连接中…"),
     [answer, say] = useState("输入问题或指令，通过家庭网关调用 AI。");
-  const [light, theme] = useState(localStorage.getItem("kiosk_theme") === "light");
-  useEffect(() => {
-    document.body.classList.toggle("light", light);
-    localStorage.setItem("kiosk_theme", light ? "light" : "dark");
-  }, [light]);
   async function refresh() {
     try {
       const d = await request("v1/kiosk/snapshot");
@@ -137,9 +133,7 @@ function Kiosk() {
           </small>
         </div>
         <div className="actions">
-          <button className="btn" onClick={() => theme(!light)}>
-            切换浅/深色
-          </button>
+          <ThemePicker />
           <button
             className="btn"
             onClick={() =>

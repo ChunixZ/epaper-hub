@@ -175,33 +175,58 @@ func (s *server) remove(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) telemetry(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Temp    *float64 `json:"temp_c"`
-		Hum     *float64 `json:"hum_pct"`
-		Volts   *float64 `json:"bat_v"`
-		Battery *int     `json:"bat_pct"`
-		Mode    string
-		Version string `json:"fw_ver"`
-		Wdt     *int
-		Heap    *int `json:"heap_kb"`
+		Temp           *float64 `json:"temp_c"`
+		Hum            *float64 `json:"hum_pct"`
+		Volts          *float64 `json:"bat_v"`
+		Battery        *int     `json:"bat_pct"`
+		USB            *bool    `json:"usb_powered"`
+		Mode           string
+		Version        string `json:"fw_ver"`
+		Wdt            *int
+		Heap           *int `json:"heap_kb"`
+		ReportInterval *int `json:"report_interval_minutes"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if in.ReportInterval != nil && !validReportMinutes(*in.ReportInterval) {
+		fail(w, 422, "无效的状态上报周期")
 		return
 	}
 	id := r.URL.Query().Get("device_id")
 	if id == "" {
 		id = waveID
 	}
+	if in.ReportInterval != nil && id != waveID {
+		fail(w, 422, "仅微雪支持状态上报周期")
+		return
+	}
 	ts := time.Now().Unix()
 	_, err := s.devices(func(tx *sql.Tx, ds *[]object) error {
 		if i := index(*ds, id); i >= 0 {
 			d := (*ds)[i]
 			d["last_seen"] = ts
+			if in.ReportInterval != nil {
+				d["reporting_supported"] = true
+				d["report_interval_minutes"] = *in.ReportInterval
+				d["status_report_ts"] = ts
+			} else if id == waveID {
+				// A downgraded/older firmware must not inherit a previous confirmation.
+				d["reporting_supported"] = false
+				delete(d, "report_interval_minutes")
+			}
 			if in.Version != "" {
 				d["fw_ver"] = in.Version
 			}
 			if in.Battery != nil {
 				d["bat_pct"] = *in.Battery
 			}
+			if in.USB != nil {
+				d["usb_powered"] = *in.USB
+			} else {
+				delete(d, "usb_powered")
+			}
+			d["mode"] = in.Mode
 			if in.Wdt != nil {
 				d["wdt_count"] = *in.Wdt
 			}
@@ -209,7 +234,7 @@ func (s *server) telemetry(w http.ResponseWriter, r *http.Request) {
 				d["heap_kb"] = *in.Heap
 			}
 		}
-		_, err := tx.Exec("INSERT INTO telemetry(ts,temp_c,hum_pct,bat_v,bat_pct,mode) VALUES (?,?,?,?,?,?)", ts, in.Temp, in.Hum, in.Volts, in.Battery, in.Mode)
+		_, err := tx.Exec("INSERT INTO telemetry(ts,temp_c,hum_pct,bat_v,bat_pct,mode,usb_powered) VALUES (?,?,?,?,?,?,?)", ts, in.Temp, in.Hum, in.Volts, in.Battery, in.Mode, in.USB)
 		return err
 	})
 	if err != nil {

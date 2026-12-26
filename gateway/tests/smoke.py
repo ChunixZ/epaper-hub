@@ -85,6 +85,13 @@ class Gateway(unittest.TestCase):
         self.assertEqual(c.get(snapshot).json()["telemetry"]["bat_pct"], 72)
         self.assertEqual(device("xteink-x4")["fw_ver"], "r3")
         self.assertEqual(device("esp32-s3-epaper-154")["fw_ver"], "v0.9.2")
+        for usb in (True, False):
+            c.post("/api/v1/telemetry", json={"bat_pct": 71, "mode": "book", "usb_powered": usb}).raise_for_status()
+            self.assertIs(device("esp32-s3-epaper-154")["usb_powered"], usb)
+        history = c.get("/api/admin/telemetry/history").json()["points"]
+        self.assertEqual([p["usb_powered"] for p in history[-3:]], [None, True, False])
+        self.assertNotEqual(history[-1]["discharge_id"], history[-3]["discharge_id"])
+        self.assertEqual(history[-1]["mode"], "book")
         readers = "/api/v1/devices/xteink-x4"
         self.assertEqual(
             c.get(readers, headers={"X-Device-Token": "bad"}).status_code, 401

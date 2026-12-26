@@ -1,8 +1,9 @@
+import asyncio
 import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from backend.collectors.host_monitor import collect_host
 from backend.media.converters import (
@@ -226,6 +227,38 @@ async def admin_mijia_control(body: Dict[str, Any]):
         color_temp=body.get("color_temp"),
         enforce_whitelist=False,
     )
+
+
+class MijiaPower(BaseModel):
+    did: str
+    power: StrictBool
+
+
+_power_lock = asyncio.Lock()
+
+
+@router.post("/api/admin/mijia/power", dependencies=[Depends(verify_admin)])
+async def admin_mijia_power(body: MijiaPower):
+    """Widget toggles must never fall back to fuzzy device-name matching."""
+    async with _power_lock:
+        matches = [d for d in mijia_svc.cache if d.get("did") == body.did]
+        if not mijia_svc.logged_in or not body.did.strip() or len(matches) != 1:
+            raise HTTPException(409, "请重新选择米家设备")
+        target = matches[0]
+        current = target.get("on")
+        if (
+            target.get("online") is not True
+            or target.get("controllable") is not True
+            or type(current) is not bool
+            or current == body.power
+        ):
+            raise HTTPException(409, "设备不可控或状态已改变")
+        result = await mijia_svc.control_device(
+            body.did, power=body.power, enforce_whitelist=False, exact_id=True
+        )
+        if not result.get("ok"):
+            raise HTTPException(502, "米家操作未确认")
+        return {"ok": True}
 
 
 # --- AI & TTS Test ---

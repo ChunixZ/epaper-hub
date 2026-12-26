@@ -1,3 +1,4 @@
+import ThemePicker from "./ThemePicker";
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import Overview from "./Overview";
@@ -103,6 +104,7 @@ function Admin() {
             <span role="status" className={"badge" + (locked || status.includes("失败") ? " pending" : "")}>
               {locked ? "需要登录" : status}
             </span>
+            <ThemePicker />
             <a className="btn" href="/kiosk" target="_blank" rel="noopener">
               全屏看板 ↗
             </a>

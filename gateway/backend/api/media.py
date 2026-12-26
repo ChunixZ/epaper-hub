@@ -1,3 +1,4 @@
+import hashlib
 import shutil
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -58,12 +59,21 @@ async def device_sync_manifest():
     sb_list = [str(x) for x in (disp.get("standby_photos") or []) if x]
     if not sb_list and disp.get("standby_photo"):
         sb_list = [str(disp["standby_photo"])]
+    # Hash the actual panel bytes, including old uploads and built-in covers
+    # that have no digest in their stored metadata.
+    photos = list_photos(store)
+    for photo in photos:
+        path = store.data_dir / "photos" / Path(photo["file"]).name
+        try:
+            photo["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        except OSError:
+            photo.pop("sha256", None)
     return {
         "books": list_books(store),
         "fonts": list_fonts(store),
         "active_font": disp.get("active_font", ""),
         "system_font_px": int(disp.get("book_font_size", 20) or 20),
-        "photos": list_photos(store),
+        "photos": photos,
         "standby_photo": sb_list[0] if sb_list else "",
         "standby_photos": sb_list,
         "daily_calendar_enabled": bool(disp.get("daily_calendar_enabled", True)),

@@ -635,7 +635,7 @@ async function startMijiaQR() {
         <div>
           <div style="font-weight:700;font-size:15px;">请打开手机「米家 App」扫码登录</div>
           <div class="muted" style="margin-top:6px;">打开米家 App → 右上角「+」→ 扫一扫 → 手机上点击确认登录。</div>
-          <div id="mijia-poll-st" style="margin-top:10px;font-weight:600;color:#0069d6;">⏳ 正在等待手机确认扫码...</div>
+          <div id="mijia-poll-st" style="margin-top:10px;font-weight:600;color:var(--link);">⏳ 正在等待手机确认扫码...</div>
         </div>
       </div>`;
       clearInterval(_mijiaPollTimer);

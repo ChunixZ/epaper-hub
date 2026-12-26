@@ -3,7 +3,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from fastapi import (
     APIRouter,
@@ -32,28 +32,38 @@ from backend.runtime import (
 router = APIRouter()
 
 
+def _host_alert_messages(host):
+    name = str(host.get("name") or host.get("ip") or "Host")
+    if not host.get("online"):
+        yield "offline", f"{name}离线"
+        return
+
+    # The collector has already applied this host's configured thresholds.
+    kinds = host.get("alerts") or []
+    cpu, temp, disk = host.get("cpu_pct"), host.get("temp_c"), host.get("disk_pct")
+    if "cpu" in kinds and cpu is not None:
+        yield "cpu", f"{name} CPU {cpu}%"
+    if "temp" in kinds and temp is not None:
+        yield "temp", f"{name}高温{temp:.0f}°C"
+    if "disk" in kinds and disk is not None:
+        yield "disk", f"{name}磁盘{disk:.0f}%"
+    running, total = host.get("docker_ok"), host.get("docker_total")
+    if "docker" in kinds and running is not None and total and running < total:
+        yield "docker", f"{name}容器{running}/{total}"
+
+
 def _build_host_alert_banner(hosts=None) -> str:
-    alerts: List[str] = []
     if hosts is None:
         hosts = host_monitor.get_cached() or []
-    for h in hosts:
-        name = str(h.get("name") or h.get("ip") or "Host")
-        if not h.get("online"):
-            alerts.append(f"{name}离线")
-            continue
-        if "cpu" in (h.get("alerts") or []):
-            alerts.append(f"{name} CPU {h.get('cpu_pct')}%")
-        temp = h.get("temp_c")
-        if isinstance(temp, (int, float)) and temp >= float(h.get("temp_warn") or 75):
-            alerts.append(f"{name}高温{temp:.0f}°C")
-        disk = h.get("disk_pct")
-        if isinstance(disk, (int, float)) and disk >= float(h.get("disk_warn") or 90):
-            alerts.append(f"{name}磁盘{disk:.0f}%")
-        dtot = int(h.get("docker_total") or 0)
-        dok = int(h.get("docker_ok") or 0)
-        if dtot > 0 and dok < dtot:
-            alerts.append(f"{name}容器{dok}/{dtot}")
-    return " · ".join(alerts[:2])
+    alerts = {}
+    for host in hosts:
+        identity = host.get("id") or host.get("ip") or host.get("name")
+        for kind, message in _host_alert_messages(host):
+            source = "gateway" if host.get("host_type") == "local" and kind in ("cpu", "temp", "docker") else identity
+            alerts.setdefault((source, kind), message)
+            if len(alerts) == 2:
+                return " · ".join(alerts.values())
+    return " · ".join(alerts.values())
 
 
 @router.get("/api/v1/health")
@@ -79,6 +89,7 @@ async def device_health():
 
 
 def _build_kiosk_snapshot() -> Dict[str, Any]:
+    hosts = host_monitor.get_cached()
     usage = usage_svc.get_summary()
     deck = (store.get_setting("vocab") or {}).get("active_deck", "ielts")
     if deck == "starter_ielts":
@@ -88,10 +99,10 @@ def _build_kiosk_snapshot() -> Dict[str, Any]:
     return {
         "ts": int(time.time()),
         "version": "0.9",
-        "alert_banner": _build_host_alert_banner(),
+        "alert_banner": _build_host_alert_banner(hosts),
         "telemetry": store.get_latest_telemetry(),
         "weather": weather_svc.get_cached(),
-        "hosts": host_monitor.get_cached(),
+        "hosts": hosts,
         "mijia": mijia_svc.get_epd_devices(),
         "mijia_logged_in": mijia_svc.logged_in,
         "ai_usage": {

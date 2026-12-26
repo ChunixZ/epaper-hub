@@ -68,6 +68,8 @@ func New(db *sql.DB, data string, transport http.RoundTripper) http.Handler {
 	admin("DELETE /api/admin/devices/{id}", s.remove)
 	device("POST /api/v1/telemetry", s.telemetry)
 	device("GET /api/v1/devices/xteink-x4", s.readers)
+	device("GET /api/v1/devices/{id}/reporting", s.reporting)
+	device("PUT /api/v1/devices/{id}/reporting", s.reporting)
 	device("GET /api/v1/ota/latest", s.waveInfo)
 	device("GET /api/v1/ota/firmware.bin", s.waveDownload)
 	admin("GET /api/admin/ota", s.waveInfo)

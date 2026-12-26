@@ -15,7 +15,7 @@ import psutil
 
 # Previous network byte counters per host_id for live rate calculation
 _PREV_NET: Dict[int, Tuple[float, int, int]] = {}
-_PREV_LOCAL_CPU: Optional[Tuple[int, int]] = None
+_PREV_LOCAL_CPU: Optional[Tuple[float, int, int, float]] = None
 
 
 def _fmt_uptime(seconds: float) -> str:
@@ -84,27 +84,32 @@ async def _query_mihomo(url: str) -> Optional[str]:
     return None
 
 
-def _read_local_proc_metrics(host: Dict[str, Any]) -> Dict[str, Any]:
+def _local_cpu_pct() -> float:
     global _PREV_LOCAL_CPU
-    proc_root = Path("/host/proc") if Path("/host/proc/stat").exists() else Path("/proc")
-    therm_root = Path("/host/sys/class/thermal") if Path("/host/sys/class/thermal").exists() else Path("/sys/class/thermal")
-
-    # CPU %
-    cpu_pct = 0.0
+    now = time.monotonic()
+    previous = _PREV_LOCAL_CPU
+    # A manual refresh or host test may immediately follow a scheduled run.
+    if previous and now - previous[0] < 1:
+        return previous[3]
+    path = Path("/host/proc/stat")
     try:
-        line = (proc_root / "stat").read_text().splitlines()[0]
-        parts = [int(x) for x in line.split()[1:9]]
+        with (path if path.exists() else Path("/proc/stat")).open() as stats:
+            parts = [int(x) for x in stats.readline().split()[1:9]]
         idle = parts[3] + parts[4]
         total = sum(parts)
-        if _PREV_LOCAL_CPU:
-            dt = total - _PREV_LOCAL_CPU[0]
-            di = idle - _PREV_LOCAL_CPU[1]
-            cpu_pct = round(100.0 * (dt - di) / dt, 1) if dt > 0 else 0.0
-        else:
-            cpu_pct = round(psutil.cpu_percent(interval=0.15), 1)
-        _PREV_LOCAL_CPU = (total, idle)
-    except Exception:
-        cpu_pct = round(psutil.cpu_percent(interval=0.1), 1)
+    except (OSError, IndexError, ValueError):
+        return round(psutil.cpu_percent(interval=0.15), 1)
+    if previous and total > previous[1] and 0 <= idle - previous[2] <= total - previous[1]:
+        cpu = round(100.0 * (1 - (idle - previous[2]) / (total - previous[1])), 1)
+    else:
+        cpu = round(psutil.cpu_percent(interval=0.15), 1)
+    _PREV_LOCAL_CPU = (now, total, idle, cpu)
+    return cpu
+
+
+def _read_local_proc_metrics(host: Dict[str, Any], cpu_pct: float) -> Dict[str, Any]:
+    proc_root = Path("/host/proc") if Path("/host/proc/stat").exists() else Path("/proc")
+    therm_root = Path("/host/sys/class/thermal") if Path("/host/sys/class/thermal").exists() else Path("/sys/class/thermal")
 
     # Load & Uptime
     load_1m = 0.0
@@ -223,9 +228,9 @@ DSK=$(df -k "$MOUNT" 2>/dev/null | awk 'NR==2{printf "%d %d", $3, $2}')
 NET=$(awk -v i="$IFACE" -F'[: ]+' 'NR>2{gsub(/^ +/,""); if($1==i || (i=="auto" && $1!="lo" && $2+0>0)){print $1, $2, $10; exit}}' /proc/net/dev)
 DOCK=""
 if [ "$CHK_DOCKER" = "1" ] && command -v docker >/dev/null 2>&1; then
-  dtot=$(docker ps -aq 2>/dev/null | wc -l)
-  drun=$(docker ps -q 2>/dev/null | wc -l)
-  DOCK="$drun/$dtot"
+  if states=$(docker ps --all --format '{{.State}}' 2>/dev/null); then
+    DOCK=$(printf '%s\n' "$states" | awk 'NF {total++} $1=="running" {running++} END {printf "%d/%d", running, total}')
+  fi
 fi
 CLIENTS=""
 if [ -r /tmp/dhcp.leases ]; then
@@ -337,7 +342,7 @@ async def _collect_ssh_linux(host: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def collect_host(host: Dict[str, Any]) -> Dict[str, Any]:
+async def collect_host(host: Dict[str, Any], *, local_cpu: Optional[float] = None) -> Dict[str, Any]:
     hid = int(host.get("id") or 0)
     htype = host.get("host_type", "ssh_linux")
     now = time.time()
@@ -354,7 +359,7 @@ async def collect_host(host: Dict[str, Any]) -> Dict[str, Any]:
     }
     try:
         if htype == "local":
-            m = _read_local_proc_metrics(host)
+            m = _read_local_proc_metrics(host, _local_cpu_pct() if local_cpu is None else local_cpu)
             d_ok, d_tot = await _query_local_docker() if host.get("check_docker") else (None, None)
             m["docker_ok"], m["docker_total"] = d_ok, d_tot
             m["ping_ms"] = 0.2
@@ -421,7 +426,9 @@ class HostMonitorService:
         if not hosts:
             self.cache = []
             return []
-        tasks = [collect_host(h) for h in hosts]
+        # All local entries use the same gateway counters, regardless of the configured IP.
+        local_cpu = _local_cpu_pct() if any(h.get("host_type") == "local" for h in hosts) else None
+        tasks = [collect_host(h, local_cpu=local_cpu) for h in hosts]
         self.cache = list(await asyncio.gather(*tasks))
         return self.cache
 

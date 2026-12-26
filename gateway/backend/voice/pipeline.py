@@ -110,7 +110,7 @@ class VoicePipelineService:
                 "type": "function",
                 "function": {
                     "name": "get_lan_status",
-                    "description": "查询局域网监控主机（树莓派、路由器、NAS等）的CPU占用、温度、内存、磁盘、网速和Docker状态",
+                    "description": "读取网关最近一次主机采样，包括主机 CPU、内存、磁盘使用率、温度和 Docker 运行容器数及容器总数。",
                     "parameters": {"type": "object", "properties": {}},
                 },
             },
@@ -178,8 +178,10 @@ class VoicePipelineService:
             slim = [
                 {
                     "name": h["name"], "ip": h["ip"], "online": h["online"],
-                    "cpu": h.get("cpu_pct"), "temp": h.get("temp_c"), "mem": h.get("mem_pct"),
-                    "disk": h.get("disk_pct"), "docker": f"{h.get('docker_ok')}/{h.get('docker_total')}" if h.get("docker_total") else None,
+                    "sampled_at_unix": h.get("ts"),
+                    "cpu_pct": h.get("cpu_pct"), "temp_c": h.get("temp_c"), "mem_pct": h.get("mem_pct"),
+                    "disk_pct": h.get("disk_pct"), "docker_running": h.get("docker_ok"),
+                    "docker_total": h.get("docker_total"),
                     "alerts": h.get("alerts"),
                 }
                 for h in hosts
@@ -234,7 +236,12 @@ class VoicePipelineService:
         model = model_override or ai_cfg.get("model", "gpt-4o-mini")
         if prov == "deepseek" and not model_override and model.startswith(("gpt-", "chatgpt-")):
             model = ai_cfg.get("deepseek_model", "deepseek-chat")
-        sys_prompt = ai_cfg.get("system_prompt", "简洁回答，适合墨水屏显示与语音播报。")
+        sys_prompt = ai_cfg.get("system_prompt") or "简洁回答，适合墨水屏显示与语音播报。"
+        sys_prompt += (
+            "\n回答当前主机状态时，以本轮 get_lan_status 的采样为准。"
+            "Docker 用运行容器数/容器总数表示，禁止换算成占用率。"
+            "主机的 CPU、内存和磁盘百分比需各自标明。没有采样的数据请说明未采集。"
+        )
         enable_tools = bool(ai_cfg.get("enable_tools", True))
 
         # Inject recent multi-turn conversation memory (last 4 turns within 10 minutes)

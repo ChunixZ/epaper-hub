@@ -245,6 +245,9 @@ class ConfigStore:
                 );
                 """
             )
+            # Existing readings predate USB reporting. NULL means unknown.
+            if "usb_powered" not in {row[1] for row in conn.execute("PRAGMA table_info(telemetry)")}:
+                conn.execute("ALTER TABLE telemetry ADD COLUMN usb_powered INTEGER")
             # Seed default settings
             for k, v in DEFAULT_SETTINGS.items():
                 row = conn.execute("SELECT 1 FROM kv_settings WHERE k=?", (k,)).fetchone()
@@ -429,32 +432,53 @@ class ConfigStore:
             )
 
     # --- Telemetry ---
-    def add_telemetry(self, temp_c: Optional[float], hum_pct: Optional[float], bat_v: Optional[float], bat_pct: Optional[int], mode: str = "") -> None:
+    def add_telemetry(self, temp_c: Optional[float], hum_pct: Optional[float], bat_v: Optional[float], bat_pct: Optional[int], mode: str = "",
+                      usb_powered: Optional[bool] = None) -> None:
         with self._conn() as conn:
             conn.execute(
-                "INSERT INTO telemetry (ts, temp_c, hum_pct, bat_v, bat_pct, mode) VALUES (?, ?, ?, ?, ?, ?)",
-                (int(time.time()), temp_c, hum_pct, bat_v, bat_pct, mode),
+                "INSERT INTO telemetry (ts, temp_c, hum_pct, bat_v, bat_pct, mode, usb_powered) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(time.time()), temp_c, hum_pct, bat_v, bat_pct, mode, usb_powered),
             )
+
+    @staticmethod
+    def _telemetry_point(row):
+        point = dict(row)
+        if point["usb_powered"] is not None:
+            point["usb_powered"] = bool(point["usb_powered"])
+        return point
 
     def get_recent_telemetry(self, hours: int = 24) -> List[Dict[str, Any]]:
         since = int(time.time()) - hours * 3600
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM telemetry WHERE ts >= ? ORDER BY ts ASC", (since,)).fetchall()
-            return [dict(r) for r in rows]
+            return [self._telemetry_point(r) for r in rows]
 
     def get_latest_telemetry(self) -> Optional[Dict[str, Any]]:
         with self._conn() as conn:
             r = conn.execute("SELECT * FROM telemetry ORDER BY id DESC LIMIT 1").fetchone()
-            return dict(r) if r else None
+            return self._telemetry_point(r) if r else None
 
     def get_telemetry_history(self, hours: int = 24, max_points: int = 120) -> List[Dict[str, Any]]:
         since = int(time.time()) - max(1, min(720, hours)) * 3600
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT ts, temp_c, hum_pct, bat_v, bat_pct FROM telemetry WHERE ts >= ? ORDER BY ts ASC",
+                "SELECT ts, temp_c, hum_pct, bat_v, bat_pct, mode, usb_powered FROM telemetry WHERE ts >= ? ORDER BY ts, id",
                 (since,),
             ).fetchall()
-        items = [dict(r) for r in rows]
+        items = [self._telemetry_point(r) for r in rows]
+        # Mark boundaries before subsampling: a short recharge may otherwise disappear
+        # between two lower readings in the 7-day chart. Legacy rows still use level increases.
+        segment = 0
+        previous = None
+        for point in items:
+            level = point["bat_pct"]
+            if point["usb_powered"] or level is None or not 0 <= level <= 100:
+                previous = None
+                continue
+            if previous is None or level > previous:
+                segment += 1
+            point["discharge_id"] = segment
+            previous = level
         if len(items) > max_points:
             step = len(items) / float(max_points)
             items = [items[int(i * step)] for i in range(max_points - 1)] + [items[-1]]
