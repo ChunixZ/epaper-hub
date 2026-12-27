@@ -5,8 +5,10 @@ import hashlib
 import http.server
 import json
 import pathlib
+import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -145,6 +147,46 @@ class ReleaseToolTest(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_verify_backup_archive_and_restore_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path = root / "gateway.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE kv_settings (k TEXT PRIMARY KEY, v TEXT)")
+            conn.execute("CREATE TABLE lan_hosts (id INTEGER PRIMARY KEY)")
+            conn.execute("CREATE TABLE telemetry (id INTEGER PRIMARY KEY)")
+            conn.execute("INSERT INTO kv_settings VALUES ('a', '1')")
+            conn.commit()
+            conn.close()
+            key_path = root / ".secret.key"
+            key_path.write_text("dummy-fernet-key", encoding="utf-8")
+
+            good_tar = root / "epaper-backup-test.tar.gz"
+            with tarfile.open(good_tar, "w:gz") as tf:
+                tf.add(db_path, arcname="gateway.db")
+                tf.add(key_path, arcname=".secret.key")
+
+            info = release.verify_backup_archive(good_tar)
+            self.assertTrue(info["ok"])
+            self.assertTrue(info["has_secret_key"])
+            self.assertEqual(info["quick_check"], "ok")
+            self.assertEqual(info["tables"]["kv_settings"], 1)
+
+            # Unsafe traversal member must be rejected
+            bad_tar = root / "bad.tar.gz"
+            with tarfile.open(bad_tar, "w:gz") as tf:
+                tf.add(db_path, arcname="../evil.db")
+            with self.assertRaises(ValueError):
+                release.verify_backup_archive(bad_tar)
+
+            proc = subprocess.run(
+                [sys.executable, str(TOOLS_DIR / "release.py"), "restore", str(good_tar)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("quick_check=ok", proc.stdout)
 
     def test_dry_run_cli_commands(self):
         for args in (

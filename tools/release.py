@@ -10,8 +10,11 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -360,6 +363,192 @@ def cmd_gateway(args):
     print(f"Gateway live & verified: {args.gateway} (ota_ver={health.get('ota_ver')})")
 
 
+def verify_backup_archive(archive_path):
+    """Verify an epaper-backup-*.tar.gz archive safely (no path traversal + SQLite quick_check)."""
+    path = Path(archive_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Backup archive not found: {path}")
+    with tarfile.open(path, "r:gz") as tf:
+        names = tf.getnames()
+        for name in names:
+            p = Path(name)
+            if p.is_absolute() or ".." in p.parts:
+                raise ValueError(f"Unsafe archive member path: {name!r}")
+        if "gateway.db" not in names:
+            raise ValueError("Archive missing gateway.db")
+        with tempfile.TemporaryDirectory() as tmp:
+            db_out = Path(tmp) / "gateway.db"
+            member = tf.getmember("gateway.db")
+            src = tf.extractfile(member)
+            if src is None:
+                raise ValueError("Could not read gateway.db from archive")
+            db_out.write_bytes(src.read())
+            conn = sqlite3.connect(db_out)
+            try:
+                qc = conn.execute("PRAGMA quick_check").fetchone()[0]
+                if qc != "ok":
+                    raise ValueError(f"SQLite quick_check failed: {qc}")
+                tables = {}
+                for tbl in ("kv_settings", "lan_hosts", "telemetry"):
+                    try:
+                        tables[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                    except sqlite3.Error:
+                        tables[tbl] = -1
+            finally:
+                conn.close()
+    return {
+        "ok": True,
+        "archive": str(path),
+        "size_bytes": path.stat().st_size,
+        "files": len(names),
+        "has_secret_key": ".secret.key" in names,
+        "has_ota": any(n.startswith("ota/") for n in names),
+        "quick_check": "ok",
+        "tables": tables,
+    }
+
+
+def cmd_doctor(args):
+    """Run live gateway, firmware ledger, backup recency, device, and Pi host health checks."""
+    checks = []
+
+    def record(level, label, detail):
+        checks.append((level, label, detail))
+        print(f"[{level:<4}] {label}: {detail}")
+
+    client = _make_client(args)
+    try:
+        hz = client.get_json("/healthz")
+        if hz.get("ok"):
+            record("PASS", "healthz", f"{args.gateway} healthy")
+        else:
+            record("FAIL", "healthz", str(hz))
+    except Exception as exc:
+        record("FAIL", "healthz", str(exc))
+        raise SystemExit(1)
+
+    try:
+        status, _, raw = client.request("GET", "/")
+        assets = ASSET_RE.findall(raw.decode("utf-8", errors="replace"))
+        if status == 200 and len(assets) >= 3:
+            record("PASS", "frontend", f"{len(assets)} hashed assets ({assets[0]})")
+        else:
+            record("WARN", "frontend", f"status={status} assets={assets}")
+    except Exception as exc:
+        record("FAIL", "frontend", str(exc))
+
+    try:
+        wave_local = firmware.current(firmware.WAVE)["version"]
+        x4_local = firmware.current(firmware.X4)
+        wave_live = client.get_json("/api/admin/ota").get("version") or ""
+        x4_live = (client.get_json("/api/admin/ota/xteink-x4").get("latest") or {})
+        if wave_live == wave_local:
+            record("PASS", "ota-waveshare", f"live={wave_live} matches ledger")
+        else:
+            record("WARN", "ota-waveshare", f"live={wave_live or 'none'} != ledger={wave_local}")
+        if x4_live.get("version") == x4_local["version"] and x4_live.get("release") == x4_local["release"]:
+            record("PASS", "ota-x4", f"live={x4_live.get('version')} (r{x4_live.get('release')}) matches ledger")
+        else:
+            record("WARN", "ota-x4", f"live={x4_live.get('version')} (r{x4_live.get('release')}) != ledger={x4_local['version']} (r{x4_local['release']})")
+    except Exception as exc:
+        record("WARN", "ota-check", str(exc))
+
+    try:
+        bks = client.get_json("/api/admin/backups").get("backups", [])
+        if not bks:
+            record("WARN", "backups", "no automated backups found")
+        else:
+            newest = bks[0]
+            age_h = (time.time() - float(newest.get("mtime") or 0)) / 3600.0
+            lvl = "PASS" if age_h <= 36 else "WARN"
+            record(lvl, "backups", f"{len(bks)} kept, latest {newest['filename']} ({age_h:.1f}h ago)")
+    except Exception as exc:
+        record("WARN", "backups", str(exc))
+
+    try:
+        devs = client.get_json("/api/admin/devices").get("devices", [])
+        for d in devs:
+            if d.get("kind") == "web":
+                continue
+            bat = d.get("bat_pct")
+            usb = d.get("usb_powered")
+            lvl = "WARN" if (bat is not None and bat <= 20 and not usb) else "PASS"
+            record(lvl, f"device:{d['id']}", f"fw={d.get('fw_ver') or '—'} bat={bat}% usb={usb} last_seen={d.get('last_seen')}")
+    except Exception as exc:
+        record("WARN", "devices", str(exc))
+
+    try:
+        hosts = client.get_json("/api/admin/hosts").get("hosts", [])
+        bad = [h["name"] for h in hosts if (h.get("live") or {}).get("online") is False or (h.get("live") or {}).get("alerts")]
+        if bad:
+            record("WARN", "lan-hosts", f"{len(hosts)} monitored, attention: {', '.join(bad)}")
+        else:
+            record("PASS", "lan-hosts", f"{len(hosts)} monitored, all healthy")
+    except Exception as exc:
+        record("WARN", "lan-hosts", str(exc))
+
+    if args.host:
+        try:
+            out = subprocess.check_output(
+                ["ssh", args.host, "sudo docker ps --filter name=epaper-hub --format '{{.Status}}' && df -P / | awk 'NR==2{print $5, $4}'"],
+                text=True,
+                timeout=15,
+            ).strip().splitlines()
+            cstatus = out[0] if out else "unknown"
+            disk_info = out[1] if len(out) > 1 else ""
+            pct = int(disk_info.split()[0].rstrip("%")) if disk_info and disk_info.split()[0].endswith("%") else 0
+            record("PASS" if "healthy" in cstatus else "WARN", f"ssh:{args.host}:container", cstatus)
+            record("WARN" if pct >= 85 else "PASS", f"ssh:{args.host}:disk", f"root usage {disk_info}")
+        except Exception as exc:
+            record("WARN", f"ssh:{args.host}", str(exc))
+
+    fails = sum(1 for c in checks if c[0] == "FAIL")
+    warns = sum(1 for c in checks if c[0] == "WARN")
+    print(f"Doctor summary: {len(checks) - fails - warns} pass, {warns} warn, {fails} fail")
+    if fails:
+        raise SystemExit(1)
+
+
+def cmd_restore(args):
+    """Verify a backup archive locally and optionally apply a safe rollback restore on Pi."""
+    info = verify_backup_archive(args.archive)
+    print(
+        f"Verified backup {info['archive']}: {info['files']} files, "
+        f"quick_check={info['quick_check']}, secret_key={info['has_secret_key']}, "
+        f"ota={info['has_ota']}, tables={info['tables']}"
+    )
+    if not info["has_secret_key"]:
+        print("WARNING: archive does not contain .secret.key; encrypted secrets require the matching key.")
+    if not args.apply or args.dry_run:
+        print("Dry-run / verify-only complete. Pass --apply --host pi to execute live restore.")
+        return
+
+    remote_tmp = f"/tmp/epaper-restore-{int(time.time())}.tar.gz"
+    remote_dir = shlex.quote(args.remote_dir)
+    _run(["scp", "-q", info["archive"], f"{args.host}:{remote_tmp}"])
+    _run([
+        "ssh", args.host,
+        f"set -e; cd {remote_dir}; "
+        f"SAFETY=data/pre-restore-$(date +%Y%m%d-%H%M%S); "
+        f"sudo docker compose stop; "
+        f"sudo mkdir -p \"$SAFETY\"; "
+        f"sudo cp -a data/gateway.db data/.secret.key \"$SAFETY/\" 2>/dev/null || true; "
+        f"sudo tar -xzf {shlex.quote(remote_tmp)} -C data; "
+        f"sudo rm -f data/gateway.db-wal data/gateway.db-shm {shlex.quote(remote_tmp)}; "
+        f"sudo docker compose start",
+    ])
+    client = _make_client(args)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        try:
+            if client.get_json("/healthz").get("ok"):
+                print(f"Restore applied & verified healthy: {args.gateway}")
+                return
+        except Exception:
+            time.sleep(1)
+    raise RuntimeError(f"Gateway {args.gateway}/healthz did not recover after restore")
+
+
 def _make_client(args):
     return GatewayClient(
         args.gateway,
@@ -407,6 +596,19 @@ def build_parser():
     sp_gw.add_argument("--host", default="pi", help="SSH host alias for Raspberry Pi")
     sp_gw.add_argument("--remote-dir", default="/home/dietpi/docker/epaper", help="Remote compose directory")
     sp_gw.set_defaults(func=cmd_gateway)
+
+    sp_doc = sub.add_parser("doctor", help="Check live gateway, OTA ledger parity, backups, devices, and Pi disk")
+    add_common(sp_doc)
+    sp_doc.add_argument("--host", default="", help="Optional SSH host alias (e.g. pi) for container & disk checks")
+    sp_doc.set_defaults(func=cmd_doctor)
+
+    sp_res = sub.add_parser("restore", help="Verify a backup .tar.gz archive and optionally restore to Pi")
+    add_common(sp_res)
+    sp_res.add_argument("archive", help="Path to epaper-backup-*.tar.gz")
+    sp_res.add_argument("--host", default="pi", help="SSH host alias for Raspberry Pi")
+    sp_res.add_argument("--remote-dir", default="/home/dietpi/docker/epaper", help="Remote compose directory")
+    sp_res.add_argument("--apply", action="store_true", help="Actually stop container and restore on --host")
+    sp_res.set_defaults(func=cmd_restore)
 
     return p
 

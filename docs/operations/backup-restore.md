@@ -1,6 +1,40 @@
 # 备份与回退
 
-在部署目录先记下 `sudo docker compose images` 显示的镜像 ID，给运行中的镜像保留本地标签。停止容器后将整个 data 目录和现有 .env 备份到部署目录外。以下命令在树莓派上执行。
+## 1. 自动在线备份（推荐）
+
+网关内置每日北京时间 `03:15` 自动在线备份（[backup_svc.py](../../gateway/backend/backup_svc.py)），使用 SQLite Online Backup API 在不停机的情况下生成一致性快照，打包存入 `data/backups/epaper-backup-YYYYMMDD-HHMMSS-*.tar.gz`（目录 `0700`、归档 `0600`，默认滚动保留最近 7 份）。归档内容包含：
+
+- `gateway.db`（经过一致性快照与校验的 SQLite 数据库）
+- `.secret.key`（Fernet 加密密钥，与数据库必须配套保留）
+- `ota/` 版本台账与签名清单元数据
+
+也可以在管理后台「**固件与诊断 → 自动快照备份**」点击「立即备份」，或在终端调用：
+
+```sh
+# 手动触发在线备份
+curl -sS -X POST http://192.168.2.4:8080/api/admin/backups/run
+
+# 一键体检（检查健康、哈希资源、台账一致性、备份时效、设备电量与树莓派磁盘）
+python3 tools/release.py doctor --host pi --gateway http://192.168.2.4:8080
+```
+
+X4 发布私钥由开发机单独加密备份在 `~/.ssh/backup/ota-signing-key.pem`（`0600`），不随网关备份分发。
+
+## 2. 校验与恢复备份
+
+使用 [release.py](../../tools/release.py) 先在本地校验归档安全性（防路径穿越）和 SQLite `PRAGMA quick_check`：
+
+```sh
+# 仅校验备份包（默认不修改线上）
+python3 tools/release.py restore ./epaper-backup-20261227-031500.tar.gz
+
+# 确认无误后在树莓派执行安全回退（会自动先留存当前 gateway.db 与 .secret.key）
+python3 tools/release.py restore ./epaper-backup-20261227-031500.tar.gz --apply --host pi --gateway http://192.168.2.4:8080
+```
+
+## 3. 完整停机镜像级冷备与回退
+
+如需同时留存整份媒体目录（电子书、照片、字体）与运行中 Docker 镜像标签，在树莓派部署目录执行：
 
 ```sh
 set -eu
@@ -16,6 +50,4 @@ trap - EXIT
 echo "$backup"
 ```
 
-确认备份包含 gateway.db、.secret.key、媒体与 ota 子目录。密钥与数据库必须配套，备份限制访问。X4 发布私钥由开发机单独加密备份。
-
-回退时暂停写入并停容器，将现有 data 移到新的留存位置，再从同一份备份恢复 data、Compose 文件和环境配置。用备份时保留的本地镜像作为服务的 image，执行 `sudo docker compose up -d --no-build`。核对健康检查、凭据解密、书库、OTA 清单后再开放设备访问。备份之后产生的数据需从留存副本另行核对。
+镜像回退时停容器，将 `docker-compose.yml` 切换至部署前自动保留的 `epaper-epaper-hub:before-YYYYMMDD` 标签并执行 `sudo docker compose up -d --no-build`，随后运行 `python3 tools/release.py doctor --host pi` 核对健康检查、凭据解密、书库与 OTA 清单。
