@@ -1827,18 +1827,37 @@ static bool sync_gateway_background(float temp_c, float hum_pct, float bat_v, ui
         return false;
     }
 
-    // Fetch reporting interval into a small stack buffer so the probed /health response
-    // already stored in s_http_buf is preserved without a redundant second GET /health.
-    char rep_buf[256] = {0};
+    // Fetch reporting interval & power-saving policy into a small stack buffer so the probed
+    // /health response already stored in s_http_buf is preserved without a redundant second GET /health.
+    char rep_buf[384] = {0};
     if (gw_http_get(&s_net_cfg, "/api/v1/devices/esp32-s3-epaper-154/reporting", rep_buf, sizeof(rep_buf))) {
         cJSON *config = cJSON_Parse(rep_buf);
-        cJSON *minutes = cJSON_GetObjectItemCaseSensitive(config, "interval_minutes");
-        if (cJSON_IsNumber(minutes) && minutes->valuedouble == minutes->valueint && minutes->valueint >= 0 &&
-            report_interval_valid((unsigned)minutes->valueint)) {
-            unsigned previous = status_reporting_minutes();
-            if (status_reporting_save((unsigned)minutes->valueint) && previous != status_reporting_minutes()) report = true;
+        if (config) {
+            cJSON *minutes = cJSON_GetObjectItemCaseSensitive(config, "interval_minutes");
+            if (cJSON_IsNumber(minutes) && minutes->valuedouble == minutes->valueint && minutes->valueint >= 0 &&
+                report_interval_valid((unsigned)minutes->valueint)) {
+                unsigned previous = status_reporting_minutes();
+                if (status_reporting_save((unsigned)minutes->valueint) && previous != status_reporting_minutes()) report = true;
+            }
+            report_power_cfg_t pcfg = status_reporting_power_cfg();
+            bool saw_power = false;
+            cJSON *qe = cJSON_GetObjectItemCaseSensitive(config, "quiet_enabled");
+            if (cJSON_IsBool(qe)) { pcfg.quiet_enabled = cJSON_IsTrue(qe); saw_power = true; }
+            cJSON *qs = cJSON_GetObjectItemCaseSensitive(config, "quiet_start_hour");
+            if (cJSON_IsNumber(qs) && qs->valuedouble == qs->valueint && qs->valueint >= 0 && qs->valueint <= 23) {
+                pcfg.quiet_start_hour = (uint8_t)qs->valueint;
+                saw_power = true;
+            }
+            cJSON *qend = cJSON_GetObjectItemCaseSensitive(config, "quiet_end_hour");
+            if (cJSON_IsNumber(qend) && qend->valuedouble == qend->valueint && qend->valueint >= 0 && qend->valueint <= 23) {
+                pcfg.quiet_end_hour = (uint8_t)qend->valueint;
+                saw_power = true;
+            }
+            cJSON *lbb = cJSON_GetObjectItemCaseSensitive(config, "low_bat_backoff");
+            if (cJSON_IsBool(lbb)) { pcfg.low_bat_backoff = cJSON_IsTrue(lbb); saw_power = true; }
+            if (saw_power) (void)status_reporting_save_power(pcfg);
+            cJSON_Delete(config);
         }
-        cJSON_Delete(config);
     }
     bool have_health = (s_http_buf[0] != 0) || gw_http_get(&s_net_cfg, "/api/v1/health", s_http_buf, sizeof(s_http_buf));
     char body[320];
@@ -2203,6 +2222,7 @@ void app_main(void) {
 
     float bat_v = bsp_battery_voltage();
     uint8_t bat_pct = fw_battery_ocv_pct(bat_v);
+    status_reporting_set_battery(bat_pct, bsp_is_usb_powered());
     gfx_set_charging(bsp_is_usb_powered());
     if (bat_v > 2.50f && bat_v < 3.40f) {
         ESP_LOGW(TAG, "Battery critically low (%.2fV < 3.40V), graceful power-off", bat_v);

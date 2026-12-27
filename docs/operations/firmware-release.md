@@ -30,6 +30,7 @@
 | v0.9.26 | 微雪 1.54 | 使用固件版本 | 2026-12-20 定时上报版（60 分钟默认周期） |
 | v0.9.27 | 微雪 1.54 | 使用固件版本 | 2026-12-26 安全与低功耗加固版（`-Os` 1,313,104 B），树莓派回读逐字节一致 |
 | v0.9.28 | Xteink X4 | 18 | 2026-12-26 UTC+8 日期、双槽快照校验、按设备隔离复习与推送退避，两个渠道均已回读验签 |
+| v0.9.29 | 微雪 1.54 | 使用固件版本 | 2026-12-27 夜间静默与低电量自适应倍增上报间隔省电版（1,314,224 B），树莓派回读逐字节一致 |
 
 2026-12-20，微雪 v0.9.24 已在树莓派网关发布。局域网下载与原镜像逐字节一致，真机于北京时间 15:25:08 上报该版本。同日发布微雪 v0.9.25 按键修订版，设备接口下载与发布镜像逐字节一致。见[验收记录](../research/firmware-review.md#微雪-154)。
 
@@ -80,6 +81,12 @@ python3 tools/release.py x4 --publish --gateway http://192.168.2.4:8080
 
 # 网关：镜像打回退标签 + 在线备份 SQLite + rsync 同步 + 重建并验收哈希资源
 python3 tools/release.py gateway --host pi --gateway http://192.168.2.4:8080
+
+# 线上体检：核对健康检查、前端哈希资源、OTA 台账一致性、备份时效、主机与树莓派磁盘
+python3 tools/release.py doctor --host pi --gateway http://192.168.2.4:8080
+
+# 备份校验与安全恢复（默认只校验不写入，加 --apply 才在树莓派执行回退）
+python3 tools/release.py restore /path/to/epaper-backup-*.tar.gz
 ```
 
 网关同时内置每日 `03:15`（北京时间）的自动在线备份任务（[backup_svc.py](../../gateway/backend/backup_svc.py)），在 `data/backups/` 中生成 `0600` 权限的 `epaper-backup-*.tar.gz`（含 SQLite 一致性快照、OTA 版本台账与签名清单，自动滚动保留最近 7 份），也可通过 `POST /api/admin/backups/run` 随时手动触发。
