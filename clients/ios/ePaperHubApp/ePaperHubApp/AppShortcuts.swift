@@ -87,6 +87,73 @@ struct QueryHomeEnvIntent: AppIntent {
     }
 }
 
+// MARK: - 5. Push Sticky Note to Xteink X4 via Gateway (Works over LAN/ZeroTier!)
+struct PushX4NoteIntent: AppIntent {
+    static var title: LocalizedStringResource = "推送便签到 X4 阅读器"
+    static var description = IntentDescription("经树莓派网关将 32 字以内中文便签直接推送到 Xteink X4 看板，无需蓝牙连接。")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "便签内容（最多 32 字）")
+    var text: String
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let baseURL = GatewayAddress.savedURL
+        let api = GatewayAPI()
+        do {
+            try await api.pushX4Note(baseURL: baseURL, note: text)
+            return .result(dialog: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "已清空 X4 看板便签。" : "已推送便签到 X4 看板。")
+        } catch {
+            return .result(dialog: "推送失败：\(GatewayError.describe(error))。")
+        }
+    }
+}
+
+// MARK: - 6. Save Web Article to ePaper Book Shelf (Read-Later)
+struct SaveURLToEPaperIntent: AppIntent {
+    static var title: LocalizedStringResource = "网页保存到墨水屏书库"
+    static var description = IntentDescription("自动抓取网页正文并排版生成电子书，同步至 X4 无线书库与微雪书架。")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "文章网址")
+    var url: URL
+
+    @Parameter(title: "自定义书名（选填）")
+    var title: String?
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let baseURL = GatewayAddress.savedURL
+        let token = KeychainStore.load(key: "deviceToken")
+        let api = GatewayAPI()
+        do {
+            let book = try await api.saveArticleURL(baseURL: baseURL, token: token, url: url.absoluteString, title: title)
+            return .result(dialog: "已收录《\(book.title)》到墨水屏书库。")
+        } catch {
+            return .result(dialog: "收录失败：\(GatewayError.describe(error))。")
+        }
+    }
+}
+
+// MARK: - 7. Generate Today's RSS Digest Immediately
+struct RunRSSDigestIntent: AppIntent {
+    static var title: LocalizedStringResource = "立即生成今日 RSS 精选"
+    static var description = IntentDescription("让树莓派网关立刻抓取 RSS 订阅源并打包为今日电子书。")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let baseURL = GatewayAddress.savedURL
+        let api = GatewayAPI()
+        do {
+            let res = try await api.runRSSDigest(baseURL: baseURL)
+            if res.ok {
+                return .result(dialog: "已生成《\(res.title ?? "每日精选")》，收录 \(res.articles ?? 0) 篇文章。")
+            }
+            return .result(dialog: "生成失败：\(res.error ?? "请先在后台添加订阅源")。")
+        } catch {
+            return .result(dialog: "生成失败：\(GatewayError.describe(error))。")
+        }
+    }
+}
+
 // MARK: - Siri App Shortcuts Provider
 struct EPaperAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
@@ -123,6 +190,30 @@ struct EPaperAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "控制米家",
             systemImageName: "lightbulb.fill"
+        )
+        AppShortcut(
+            intent: PushX4NoteIntent(),
+            phrases: [
+                "用 \(.applicationName) 给 X4 发便签",
+            ],
+            shortTitle: "发便签到 X4",
+            systemImageName: "rectangle.and.pencil.and.ellipsis"
+        )
+        AppShortcut(
+            intent: SaveURLToEPaperIntent(),
+            phrases: [
+                "用 \(.applicationName) 保存文章到墨水屏",
+            ],
+            shortTitle: "稍后阅读入库",
+            systemImageName: "doc.text.magnifyingglass"
+        )
+        AppShortcut(
+            intent: RunRSSDigestIntent(),
+            phrases: [
+                "用 \(.applicationName) 生成今日精选",
+            ],
+            shortTitle: "生成 RSS 日报",
+            systemImageName: "newspaper.fill"
         )
     }
 }

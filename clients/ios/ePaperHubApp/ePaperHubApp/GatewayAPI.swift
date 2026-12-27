@@ -104,8 +104,26 @@ final class GatewayAPI {
         return try JSONDecoder().decode(ReaderList.self, from: data)
     }
 
-    func statusReporting(baseURL: String, token: String, interval: StatusReportInterval? = nil) async throws -> StatusReportingSettings {
-        let body = try interval.map { try JSONEncoder().encode(["interval_minutes": $0.rawValue]) }
+    func statusReporting(
+        baseURL: String,
+        token: String,
+        interval: StatusReportInterval? = nil,
+        quietEnabled: Bool? = nil,
+        quietStartHour: Int? = nil,
+        quietEndHour: Int? = nil,
+        lowBatBackoff: Bool? = nil
+    ) async throws -> StatusReportingSettings {
+        let body: Data?
+        if let interval {
+            var payload: [String: Any] = ["interval_minutes": interval.rawValue]
+            if let quietEnabled { payload["quiet_enabled"] = quietEnabled }
+            if let quietStartHour { payload["quiet_start_hour"] = quietStartHour }
+            if let quietEndHour { payload["quiet_end_hour"] = quietEndHour }
+            if let lowBatBackoff { payload["low_bat_backoff"] = lowBatBackoff }
+            body = try JSONSerialization.data(withJSONObject: payload)
+        } else {
+            body = nil
+        }
         let (code, data) = try await forwardRaw(baseURL: baseURL, token: token,
             method: interval == nil ? "GET" : "PUT", path: "/api/v1/devices/esp32-s3-epaper-154/reporting",
             contentType: "application/json", body: body)
@@ -115,6 +133,57 @@ final class GatewayAPI {
         guard StatusReportInterval(rawValue: result.interval_minutes) != nil else { throw GatewayError.unconfirmed }
         if let interval, result.interval_minutes != interval.rawValue { throw GatewayError.unconfirmed }
         return result
+    }
+
+    func saveArticleURL(baseURL: String, token: String, url articleURL: String, title: String? = nil) async throws -> GatewayBook {
+        var payload: [String: Any] = ["url": articleURL.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            payload["title"] = t
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (code, data) = try await forwardRaw(
+            baseURL: baseURL, token: token,
+            method: "POST", path: "/api/v1/books/url",
+            contentType: "application/json", body: body
+        )
+        guard (200...299).contains(code) else {
+            let msg = String(data: data, encoding: .utf8) ?? "网关错误"
+            throw GatewayError.httpError(code, msg)
+        }
+        return try GatewayBook.confirmedUpload(data)
+    }
+
+    func runRSSDigest(baseURL: String) async throws -> RSSRunResponse {
+        guard let url = URL(string: baseURL + "/api/admin/rss/run") else { throw GatewayError.badURL }
+        let (data, resp) = try await session.data(for: adminRequest(url, method: "POST"))
+        try validate(resp, data)
+        return try JSONDecoder().decode(RSSRunResponse.self, from: data)
+    }
+
+    func fetchNotificationSummary(baseURL: String) async throws -> NotificationSummary {
+        guard let url = URL(string: baseURL + "/api/admin/notifications") else { throw GatewayError.badURL }
+        let (data, resp) = try await session.data(for: adminRequest(url))
+        try validate(resp, data)
+        return try JSONDecoder().decode(NotificationSummary.self, from: data)
+    }
+
+    func pushX4Note(baseURL: String, readerID: String = "xteink-x4", note: String) async throws {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 32 else { throw GatewayError.unavailable("X4 便签最多 32 个字") }
+        let encoded = readerID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? readerID
+        guard let url = URL(string: baseURL + "/api/admin/x4-dashboard/" + encoded) else { throw GatewayError.badURL }
+        let (getData, getResp) = try await session.data(for: adminRequest(url, method: "GET"))
+        try validate(getResp, getData)
+        guard let root = try JSONSerialization.jsonObject(with: getData) as? [String: Any],
+              var cfg = root["config"] as? [String: Any] else {
+            throw GatewayError.unconfirmed
+        }
+        cfg["note"] = trimmed
+        var putReq = adminRequest(url, method: "PUT")
+        putReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        putReq.httpBody = try JSONSerialization.data(withJSONObject: cfg)
+        let (putData, putResp) = try await session.data(for: putReq)
+        try validate(putResp, putData)
     }
 
     func forwardRaw(baseURL: String, token: String, method: String, path: String, contentType: String, body: Data?) async throws -> (Int, Data) {

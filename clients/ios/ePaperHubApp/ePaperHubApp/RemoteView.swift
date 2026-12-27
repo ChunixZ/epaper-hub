@@ -9,6 +9,8 @@ struct RemoteView: View {
     // Remote Mode & Persistent Sticky Note State
     @State private var noteText: String = ""
     @State private var pinNoteToLock: Bool = true
+    @State private var pushingX4Note: Bool = false
+    @State private var x4NoteFeedback: String = ""
 
     // Daily Lunar Calendar Cover State
     @State private var dailyCal: DailyCalendarInfo?
@@ -110,10 +112,17 @@ struct RemoteView: View {
                 Toggle("固定到锁屏底部", isOn: $pinNoteToLock)
             }
             Section {
-                Button("发送至微雪", action: pushStickyNote)
+                Button("发送至微雪（蓝牙）", action: pushStickyNote)
                     .disabled(!bridge.isConnected || noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("清除屏幕便签", role: .destructive) { _ = bridge.clearDesktopNote() }
+                Button(pushingX4Note ? "正在推送至 X4…" : "经网关发送至 Xteink X4（最多 32 字）") {
+                    Task { await pushX4StickyNote() }
+                }
+                .disabled(pushingX4Note || noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("清除微雪屏幕便签", role: .destructive) { _ = bridge.clearDesktopNote() }
                     .disabled(!bridge.isConnected)
+                if !x4NoteFeedback.isEmpty {
+                    Text(x4NoteFeedback).font(.footnote).foregroundStyle(.secondary)
+                }
                 remoteStatus
             }
         }
@@ -211,6 +220,20 @@ struct RemoteView: View {
         let text = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         _ = bridge.sendDesktopNote(title: "桌面便签", body: text, pin: pinNoteToLock)
+    }
+
+    private func pushX4StickyNote() async {
+        let text = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !pushingX4Note else { return }
+        pushingX4Note = true
+        x4NoteFeedback = ""
+        defer { pushingX4Note = false }
+        do {
+            try await gatewayStore.api.pushX4Note(baseURL: settings.normalizedBaseURL, note: text)
+            x4NoteFeedback = "已通过网关推送至 X4 看板 ✓"
+        } catch {
+            x4NoteFeedback = "X4 推送失败：\(GatewayError.describe(error))"
+        }
     }
 
     private func loadDailyCal() async {

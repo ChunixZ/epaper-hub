@@ -5,6 +5,10 @@ struct StatusReportingSection: View {
     @EnvironmentObject private var gateway: GatewayStore
     @EnvironmentObject private var bridge: BLEBridgeManager
     @State private var selected = StatusReportInterval.hour
+    @State private var quietEnabled = false
+    @State private var quietStartHour = 0
+    @State private var quietEndHour = 7
+    @State private var lowBatBackoff = true
     @State private var value: StatusReportingSettings?
     @State private var failure: String?
     @State private var loading = false
@@ -21,11 +25,33 @@ struct StatusReportingSection: View {
             .disabled(loading)
             .onChange(of: selected) { newVal in
                 if let value {
-                    dirty = newVal.rawValue != value.interval_minutes
+                    dirty = hasUnsavedChanges(against: value, interval: newVal)
                 }
             }
+            Toggle("夜间静默（暂停定时 Wi-Fi 上报）", isOn: $quietEnabled)
+                .disabled(loading)
+                .onChange(of: quietEnabled) { _ in
+                    if let value { dirty = hasUnsavedChanges(against: value) }
+                }
+            if quietEnabled {
+                Stepper("静默开始：\(quietStartHour):00", value: $quietStartHour, in: 0...23)
+                    .disabled(loading)
+                    .onChange(of: quietStartHour) { _ in
+                        if let value { dirty = hasUnsavedChanges(against: value) }
+                    }
+                Stepper("静默结束：\(quietEndHour):00", value: $quietEndHour, in: 0...23)
+                    .disabled(loading)
+                    .onChange(of: quietEndHour) { _ in
+                        if let value { dirty = hasUnsavedChanges(against: value) }
+                    }
+            }
+            Toggle("低电量 (≤25%) 自动倍增周期", isOn: $lowBatBackoff)
+                .disabled(loading)
+                .onChange(of: lowBatBackoff) { _ in
+                    if let value { dirty = hasUnsavedChanges(against: value) }
+                }
             if let value {
-                if selected.rawValue != value.interval_minutes {
+                if hasUnsavedChanges(against: value) {
                     Label("有未保存的修改", systemImage: "pencil").font(.footnote).foregroundStyle(.orange)
                 } else {
                     Label(value.applied ? "设备已应用" : "网关已保存，等待设备同步",
@@ -89,13 +115,24 @@ struct StatusReportingSection: View {
         let address = settings.normalizedBaseURL, token = settings.deviceToken
         defer { loading = false }
         do {
-            let result = try await gateway.api.statusReporting(baseURL: address, token: token,
-                                                               interval: save ? selected : nil)
+            let result = try await gateway.api.statusReporting(
+                baseURL: address,
+                token: token,
+                interval: save ? selected : nil,
+                quietEnabled: save ? quietEnabled : nil,
+                quietStartHour: save ? quietStartHour : nil,
+                quietEndHour: save ? quietEndHour : nil,
+                lowBatBackoff: save ? lowBatBackoff : nil
+            )
             guard !Task.isCancelled, address == settings.normalizedBaseURL, token == settings.deviceToken else { return }
             loadedContext = [address, token]
             value = result
             if save || !dirty {
                 selected = StatusReportInterval(rawValue: result.interval_minutes) ?? .hour
+                quietEnabled = result.quiet_enabled ?? false
+                quietStartHour = result.quiet_start_hour ?? 0
+                quietEndHour = result.quiet_end_hour ?? 7
+                lowBatBackoff = result.low_bat_backoff ?? true
                 dirty = false
             }
             saved = save
@@ -104,5 +141,13 @@ struct StatusReportingSection: View {
             failure = GatewayError.describe(error)
             saved = false
         }
+    }
+
+    private func hasUnsavedChanges(against current: StatusReportingSettings, interval: StatusReportInterval? = nil) -> Bool {
+        (interval ?? selected).rawValue != current.interval_minutes
+            || quietEnabled != (current.quiet_enabled ?? false)
+            || quietStartHour != (current.quiet_start_hour ?? 0)
+            || quietEndHour != (current.quiet_end_hour ?? 7)
+            || lowBatBackoff != (current.low_bat_backoff ?? true)
     }
 }

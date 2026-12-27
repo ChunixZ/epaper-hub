@@ -8,6 +8,10 @@ struct BookLibraryView: View {
     @EnvironmentObject private var bridge: BLEBridgeManager
     @State private var showImporter = false
     @State private var commandError: String?
+    @State private var articleURL = ""
+    @State private var articleBusy = false
+    @State private var rssBusy = false
+    @State private var toolMessage: String?
 
     private var gateway: String { settings.normalizedBaseURL }
     private var importTypes: [UTType] {
@@ -44,6 +48,29 @@ struct BookLibraryView: View {
                 }
             } footer: {
                 Text("支持 TXT、Markdown 和 EPUB。同名书籍可能覆盖网关已有内容。")
+            }
+            Section("稍后阅读与 RSS 日报") {
+                AdaptiveRow {
+                    TextField("粘贴文章 URL 自动抓取入库…", text: $articleURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button(articleBusy ? "抓取中…" : "收录") {
+                        Task { await saveURL() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(articleBusy || articleURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button {
+                    Task { await triggerRSS() }
+                } label: {
+                    Label(rssBusy ? "正在生成 RSS 日报…" : "立即生成今日 RSS 精选", systemImage: "newspaper")
+                }
+                .disabled(rssBusy)
+                if let toolMessage {
+                    Text(toolMessage).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Section("微雪 1.54") {
                 if !bridge.isConnected {
@@ -117,5 +144,37 @@ struct BookLibraryView: View {
     private func refresh() async {
         let base = gateway
         await library.refresh { try await gatewayStore.api.fetchBooks(baseURL: base) }
+    }
+
+    private func saveURL() async {
+        let target = articleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !articleBusy else { return }
+        articleBusy = true
+        toolMessage = nil
+        defer { articleBusy = false }
+        do {
+            let book = try await gatewayStore.api.saveArticleURL(
+                baseURL: gateway, token: settings.deviceToken, url: target
+            )
+            articleURL = ""
+            toolMessage = "已收录《\(book.title)》，X4 无线书库可直接下载"
+            await refresh()
+        } catch {
+            toolMessage = "收录失败：\(GatewayError.describe(error))"
+        }
+    }
+
+    private func triggerRSS() async {
+        guard !rssBusy else { return }
+        rssBusy = true
+        toolMessage = nil
+        defer { rssBusy = false }
+        do {
+            let res = try await gatewayStore.api.runRSSDigest(baseURL: gateway)
+            toolMessage = res.ok ? "已生成《\(res.title ?? "每日精选")》（\(res.articles ?? 0) 篇）" : (res.error ?? "生成失败")
+            if res.ok { await refresh() }
+        } catch {
+            toolMessage = "生成失败：\(GatewayError.describe(error))"
+        }
     }
 }

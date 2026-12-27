@@ -147,6 +147,48 @@ func testGatewayStore() async throws {
         _ = try await api.statusReporting(baseURL: "http://gateway.test", token: "secret")
         preconditionFailure("An old gateway must require an upgrade")
     } catch { precondition(GatewayError.describe(error).contains("升级网关")) }
+    // Test new Phase 4 APIs: Calendar snapshot, BatteryLifeEstimator, Read-Later, RSS, X4 Note & Power-Saving Reporting
+    let calSnap = try decoder.decode(LANHostSnapshot.self, from: Data("""
+        {"hosts":[],"alert_banner":"","calendar_events":[{"title":"家庭周会","date":"2026-12-27","start_time":"09:30","all_day":false,"is_today":true}]}
+        """.utf8))
+    precondition(calSnap.calendar_events?.first?.timeLabel == "今日 09:30")
+
+    let batPoints = [
+        TelemetryPoint(ts: 10000, temp_c: 21.0, hum_pct: 40, bat_v: 3.85, bat_pct: 50, discharge_id: 1, usb_powered: false, mode: "clock"),
+        TelemetryPoint(ts: 46000, temp_c: 20.5, hum_pct: 41, bat_v: 3.78, bat_pct: 40, discharge_id: 1, usb_powered: false, mode: "clock"),
+    ]
+    precondition(BatteryLifeEstimator.estimate(points: batPoints) == "预计可用约 40 小时")
+    let usbPoints = [TelemetryPoint(ts: 46000, temp_c: 21.0, hum_pct: 40, bat_v: 4.18, bat_pct: 95, discharge_id: nil, usb_powered: true, mode: "clock")]
+    precondition(BatteryLifeEstimator.estimate(points: usbPoints) == "USB 供电中")
+
+    GatewayStubProtocol.reply = { req in
+        switch (req.httpMethod ?? "GET", req.url?.path ?? "") {
+        case ("POST", "/api/v1/books/url"):
+            precondition(req.value(forHTTPHeaderField: "X-Device-Token") == "secret")
+            return (200, Data(#"{"ok":true,"book":{"id":"rl-1","title":"低功耗指南","size_bytes":2048,"orig_ext":".txt"}}"#.utf8))
+        case ("POST", "/api/admin/rss/run"):
+            return (200, Data(#"{"ok":true,"title":"每日精选 2026-12-27","articles":6}"#.utf8))
+        case ("GET", "/api/admin/x4-dashboard/xteink-x4"):
+            return (200, Data(#"{"config":{"weather":true,"refresh_on_open":false,"push":true,"note":"","order":[],"hidden":[]},"hosts":[]}"#.utf8))
+        case ("PUT", "/api/admin/x4-dashboard/xteink-x4"):
+            return (200, Data(#"{"config":{"note":"早点休息"},"hosts":[]}"#.utf8))
+        case ("PUT", "/api/v1/devices/esp32-s3-epaper-154/reporting"):
+            return (200, Data(#"{"interval_minutes":60,"quiet_enabled":true,"quiet_start_hour":0,"quiet_end_hour":7,"low_bat_backoff":true,"supported":true,"applied_interval_minutes":60}"#.utf8))
+        default:
+            return (404, Data())
+        }
+    }
+    let savedBook = try await api.saveArticleURL(baseURL: "http://gateway.test", token: "secret", url: "https://example.test/post")
+    precondition(savedBook.title == "低功耗指南")
+    let rssRes = try await api.runRSSDigest(baseURL: "http://gateway.test")
+    precondition(rssRes.ok && rssRes.articles == 6)
+    try await api.pushX4Note(baseURL: "http://gateway.test", note: "早点休息")
+    let repCfg = try await api.statusReporting(
+        baseURL: "http://gateway.test", token: "secret",
+        interval: .hour, quietEnabled: true, quietStartHour: 0, quietEndHour: 7, lowBatBackoff: true
+    )
+    precondition(repCfg.quiet_enabled == true && repCfg.quiet_end_hour == 7 && repCfg.low_bat_backoff == true)
+
     GatewayStubProtocol.reply = nil
     print("Shared gateway, freshness, alert and navigation isolation tests passed")
 }

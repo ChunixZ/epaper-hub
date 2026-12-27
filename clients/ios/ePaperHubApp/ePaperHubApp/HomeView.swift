@@ -5,6 +5,8 @@ struct HomeView: View {
     @EnvironmentObject private var settings: AppSettingsStore
     @EnvironmentObject private var gateway: GatewayStore
     @EnvironmentObject private var navigation: CompanionNavigation
+    @State private var telemetry24h: [TelemetryPoint] = []
+    @State private var notifSummary: NotificationSummary?
 
     var body: some View {
         NavigationStack {
@@ -30,6 +32,27 @@ struct HomeView: View {
                 Section("今日环境") {
                     weather
                     indoor
+                }
+                if let events = gateway.snapshot.value?.calendar_events, !events.isEmpty {
+                    Section("近期日程") {
+                        ForEach(events.prefix(4)) { ev in
+                            HStack {
+                                Text(ev.timeLabel)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(ev.is_today == true ? Color.accentColor : .secondary)
+                                Text(ev.title)
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                if let active = notifSummary?.active_count, active > 0 {
+                    Section("主动推送状态") {
+                        Label("当前有 \(active) 项活跃告警（已启用服务端推送）", systemImage: "bell.badge.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                    }
                 }
                 Section("家庭主机") {
                     NavigationLink {
@@ -86,8 +109,29 @@ struct HomeView: View {
                         .accessibilityLabel("设置")
                 }
             }
-            .refreshable { await gateway.refreshOverview() }
+            .refreshable {
+                await gateway.refreshOverview()
+                await loadTrends()
+            }
             .task { HostAlertNotifications.requestAuthorization() }
+            .task(id: [settings.normalizedBaseURL, settings.adminPassword]) {
+                await loadTrends()
+            }
+        }
+    }
+
+    private func loadTrends() async {
+        let base = settings.normalizedBaseURL
+        guard !base.isEmpty else { return }
+        if let hist = try? await gateway.api.fetchTelemetryHistory(baseURL: base, hours: 24) {
+            if !Task.isCancelled, base == settings.normalizedBaseURL {
+                telemetry24h = hist.points
+            }
+        }
+        if let notif = try? await gateway.api.fetchNotificationSummary(baseURL: base) {
+            if !Task.isCancelled, base == settings.normalizedBaseURL {
+                notifSummary = notif
+            }
         }
     }
 
@@ -118,8 +162,50 @@ struct HomeView: View {
                 HomeMetric("温度", value: telemetry?.temp_c.map { String(format: "%.1f°C", $0) })
                 HomeMetric("相对湿度", value: telemetry?.hum_pct.map { String(format: "%.0f%%", $0) })
             }
+            if telemetry24h.count >= 2 {
+                let temps = telemetry24h.compactMap(\.temp_c)
+                let bats = telemetry24h.compactMap { $0.bat_pct.map(Double.init) }
+                HStack(spacing: 12) {
+                    if temps.count >= 2 {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("24h 温度").font(.caption2).foregroundStyle(.secondary)
+                            MiniSparkline(values: temps, color: .orange).frame(height: 28)
+                        }
+                    }
+                    if bats.count >= 2 {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(BatteryLifeEstimator.estimate(points: telemetry24h) ?? "24h 电量")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            MiniSparkline(values: bats, color: .green).frame(height: 28)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
             SampleTime(timestamp: telemetry?.ts, stale: !fresh || gateway.snapshot.failure != nil)
         }.padding(.vertical, 4)
+    }
+}
+
+private struct MiniSparkline: View {
+    let values: [Double]
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let lo = values.min() ?? 0
+            let hi = values.max() ?? 1
+            let span = max(hi - lo, 0.1)
+            Path { path in
+                for (i, v) in values.enumerated() {
+                    let x = geo.size.width * CGFloat(i) / CGFloat(max(values.count - 1, 1))
+                    let y = geo.size.height * (1 - CGFloat((v - lo) / span))
+                    if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                    else { path.addLine(to: CGPoint(x: x, y: y)) }
+                }
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        }
     }
 }
 

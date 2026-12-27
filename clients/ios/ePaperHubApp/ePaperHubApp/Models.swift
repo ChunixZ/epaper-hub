@@ -9,6 +9,76 @@ struct LANHostSnapshot: Decodable {
     var weather: HomeWeather? = nil
     var telemetry: HomeTelemetry? = nil
     var ai_usage: HomeAIUsage? = nil
+    var calendar_events: [CalendarEventItem]? = nil
+}
+
+struct CalendarEventItem: Identifiable, Decodable {
+    let title: String
+    let date: String
+    let start_time: String?
+    let end_time: String?
+    let all_day: Bool?
+    let location: String?
+    let calendar: String?
+    let is_today: Bool?
+    let start_ts: Int?
+
+    var id: String { "\(date)-\(start_time ?? "all")-\(title)" }
+    var timeLabel: String {
+        let day = (is_today == true) ? "今日" : String(date.suffix(5))
+        if all_day == true { return "\(day) 全天" }
+        return "\(day) \(start_time ?? "")"
+    }
+}
+
+struct RSSRunResponse: Decodable {
+    let ok: Bool
+    let title: String?
+    let articles: Int?
+    let error: String?
+}
+
+struct NotificationHistoryItem: Identifiable, Decodable {
+    let ts: Int
+    let event: String?
+    let title: String?
+    let body: String?
+
+    var id: String { "\(ts)-\(event ?? "")-\(title ?? "")" }
+}
+
+struct NotificationSummary: Decodable {
+    let enabled: Bool
+    let active_count: Int?
+    let low_battery_pct: Int?
+    let history: [NotificationHistoryItem]?
+}
+
+enum BatteryLifeEstimator {
+    static func estimate(points: [TelemetryPoint]) -> String? {
+        guard let latest = points.last else { return nil }
+        if latest.usb_powered == true { return "USB 供电中" }
+        var seg: [TelemetryPoint] = []
+        for p in points.reversed() {
+            guard p.usb_powered != true, let pct = p.bat_pct, p.ts > 0 else { break }
+            if let prevPct = seg.last?.bat_pct, pct < prevPct - 3 { break }
+            seg.append(p)
+        }
+        seg.reverse()
+        guard seg.count >= 2,
+              let first = seg.first, let last = seg.last,
+              let startPct = first.bat_pct, let endPct = last.bat_pct else { return nil }
+        let hours = Double(last.ts - first.ts) / 3600.0
+        let drop = Double(startPct - endPct)
+        guard hours >= 0.75, drop >= 2.0 else { return nil }
+        let rate = drop / hours
+        guard rate > 0.05 else { return nil }
+        let left = Double(endPct) / rate
+        if left >= 48 {
+            return String(format: "预计可用约 %.1f 天", left / 24.0)
+        }
+        return "预计可用约 \(Int(left.rounded())) 小时"
+    }
 }
 
 struct HomeWeather: Decodable {
@@ -57,6 +127,10 @@ struct StatusReportingSettings: Decodable {
     let applied_interval_minutes: Int?
     let supported: Bool
     let last_report: TimeInterval?
+    let quiet_enabled: Bool?
+    let quiet_start_hour: Int?
+    let quiet_end_hour: Int?
+    let low_bat_backoff: Bool?
 
     var applied: Bool { supported && applied_interval_minutes == interval_minutes }
 }
