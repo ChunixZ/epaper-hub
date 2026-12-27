@@ -31,6 +31,7 @@ jobs:
       - run: PYTHONPATH=. python tests/x4_study.py
       - run: PYTHONPATH=. python tests/security_and_store.py
       - run: PYTHONPATH=. python tests/backup_test.py
+      - run: PYTHONPATH=. python tests/notifier_and_rss_test.py
       - run: PYTHONPATH=. python tests/compact.py && python tests/smoke.py
       - name: Playwright UI E2E
         run: |

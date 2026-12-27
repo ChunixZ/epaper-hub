@@ -8,9 +8,11 @@ from fastapi import Depends, FastAPI
 from backend.api import admin, dashboard, media, pairing, voice, x4
 from backend.backup_svc import create_backup
 from backend.media.daily_calendar import ensure_daily_calendar, generate_morning_brief
+from backend.media.rss_digest import generate_rss_digest
 from backend.runtime import (
     host_monitor,
     mijia_svc,
+    notifier_svc,
     scheduler,
     store,
     usage_svc,
@@ -27,12 +29,21 @@ async def lifespan(app: FastAPI):
     scheduler.add_job(weather_svc.refresh, "interval", minutes=20, id="weather", max_instances=1)
     scheduler.add_job(mijia_svc.refresh, "interval", seconds=120, id="mijia", max_instances=1)
     scheduler.add_job(usage_svc.refresh_org_costs, "interval", minutes=30, id="openai_costs", max_instances=1)
+    scheduler.add_job(notifier_svc.evaluate_devices, "interval", minutes=15, id="device_alerts", max_instances=1)
     scheduler.add_job(
         lambda: ensure_daily_calendar(store, force=True),
         "cron",
         hour=0,
         minute=5,
         id="daily_calendar",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        lambda: generate_rss_digest(store, force=False),
+        "cron",
+        hour=7,
+        minute=30,
+        id="rss_digest",
         max_instances=1,
     )
     scheduler.add_job(

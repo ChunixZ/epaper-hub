@@ -34,6 +34,7 @@ from backend.media.converters import (
     synthesize_word_pcm,
 )
 from backend.media.daily_calendar import ensure_daily_calendar, generate_morning_brief
+from backend.media.rss_digest import generate_rss_digest, get_rss_config, save_rss_config
 from backend.media.starter_pack import install_starter_books, install_starter_fonts
 from backend.media.starter_photos import install_starter_photos
 from backend.runtime import (
@@ -242,6 +243,28 @@ async def admin_delete_book(book_id: str):
     if target.is_dir():
         shutil.rmtree(target)
     return {"ok": True}
+
+
+@router.get("/api/admin/rss", dependencies=[Depends(verify_admin)])
+async def admin_get_rss():
+    return get_rss_config(store)
+
+
+@router.put("/api/admin/rss", dependencies=[Depends(verify_admin)])
+async def admin_update_rss(body: Dict[str, Any]):
+    try:
+        cfg = await asyncio.to_thread(save_rss_config, store, body)
+        return {"ok": True, **cfg}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/api/admin/rss/run", dependencies=[Depends(verify_admin)])
+async def admin_run_rss():
+    res = await generate_rss_digest(store, force=True)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "RSS 抓取失败")
+    return res
 
 
 # --- Fonts ---

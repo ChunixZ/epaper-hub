@@ -436,8 +436,9 @@ async def collect_host(host: Dict[str, Any], *, local_cpu: Optional[float] = Non
 
 
 class HostMonitorService:
-    def __init__(self, store):
+    def __init__(self, store, notifier=None):
         self.store = store
+        self.notifier = notifier
         self.cache: List[Dict[str, Any]] = []
 
     async def refresh_all(self) -> List[Dict[str, Any]]:
@@ -449,6 +450,11 @@ class HostMonitorService:
         local_cpu = _local_cpu_pct() if any(h.get("host_type") == "local" for h in hosts) else None
         tasks = [collect_host(h, local_cpu=local_cpu) for h in hosts]
         self.cache = list(await asyncio.gather(*tasks))
+        if self.notifier is not None:
+            try:
+                await self.notifier.evaluate_hosts(self.cache)
+            except Exception as exc:
+                print(f"[notifier] host alert error: {exc}", flush=True)
         return self.cache
 
     def get_cached(self, only_epd: bool = False) -> List[Dict[str, Any]]:

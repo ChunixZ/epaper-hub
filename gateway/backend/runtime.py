@@ -10,6 +10,7 @@ from fastapi import Header, HTTPException, Request
 
 from backend.collectors.host_monitor import HostMonitorService
 from backend.collectors.mijia_collector import MijiaService
+from backend.collectors.notifier import NotifierService
 from backend.collectors.openai_usage import OpenAIUsageService
 from backend.collectors.weather_collector import WeatherService
 from backend.config_store import ConfigStore
@@ -20,7 +21,8 @@ from backend.voice.pipeline import VoicePipelineService
 
 store = ConfigStore()
 ensure_starter_vocab(store)
-host_monitor = HostMonitorService(store)
+notifier_svc = NotifierService(store)
+host_monitor = HostMonitorService(store, notifier=notifier_svc)
 weather_svc = WeatherService(store)
 mijia_svc = MijiaService(store)
 usage_svc = OpenAIUsageService(store)

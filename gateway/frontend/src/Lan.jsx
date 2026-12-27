@@ -1,6 +1,223 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, apiJson, toast } from "./api";
-import { useData } from "./resources";
+import { date, useData } from "./resources";
+
+function AlertNotifierCard({ epoch }) {
+  const [open, setOpen] = useState(false);
+  const [data, reload, error] = useData("/api/admin/notifications", epoch, open);
+  const [cfg, setCfg] = useState({
+    enabled: false,
+    notify_recovery: true,
+    cooldown_min: 30,
+    low_battery_pct: 20,
+    bark_group: "ePaperHub",
+    telegram_chat_id: "",
+    bark_url: "",
+    telegram_bot_token: "",
+    webhook_url: "",
+  });
+  const [busy, setBusy] = useState(false);
+  const [testResult, setTestResult] = useState("");
+
+  useEffect(() => {
+    if (!data) return;
+    setCfg((prev) => ({
+      ...prev,
+      enabled: !!data.enabled,
+      notify_recovery: data.notify_recovery !== false,
+      cooldown_min: data.cooldown_min ?? 30,
+      low_battery_pct: data.low_battery_pct ?? 20,
+      bark_group: data.bark_group || "ePaperHub",
+      telegram_chat_id: data.telegram_chat_id || "",
+    }));
+  }, [data]);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiJson("/api/admin/notifications", "PUT", {
+        enabled: cfg.enabled,
+        notify_recovery: cfg.notify_recovery,
+        cooldown_min: Number(cfg.cooldown_min || 30),
+        low_battery_pct: Number(cfg.low_battery_pct || 0),
+        bark_group: cfg.bark_group,
+        telegram_chat_id: cfg.telegram_chat_id,
+        bark_url: cfg.bark_url.trim() || undefined,
+        telegram_bot_token: cfg.telegram_bot_token.trim() || undefined,
+        webhook_url: cfg.webhook_url.trim() || undefined,
+      });
+      setCfg((prev) => ({ ...prev, bark_url: "", telegram_bot_token: "", webhook_url: "" }));
+      toast("告警推送配置已加密保存");
+      reload();
+    } catch (err) {
+      toast("保存失败: " + err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearSecret(field) {
+    setBusy(true);
+    try {
+      await apiJson("/api/admin/notifications", "PUT", { [field]: true });
+      toast("已清除该推送渠道");
+      reload();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendTest() {
+    setBusy(true);
+    setTestResult("正在发送测试推送…");
+    try {
+      const res = await api("/api/admin/notifications/test", { method: "POST" });
+      setTestResult(JSON.stringify(res, null, 2));
+      toast(res.ok ? "测试推送已发送" : res.error || "推送未成功");
+      reload();
+    } catch (err) {
+      setTestResult("发送失败: " + err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="card" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>主动告警推送（Bark / Telegram / Webhook）</summary>
+      <p className="muted" style={{ marginTop: 8 }}>
+        主机离线/高负载/容器异常，以及微雪/X4 低电量时由树莓派直接推送通知，无需手机打开 App。密钥采用 Fernet 加密存储。
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {data && (
+        <form className="form-grid" onSubmit={save}>
+          <div className="span-2 check-row">
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={cfg.enabled}
+                onChange={(e) => setCfg((c) => ({ ...c, enabled: e.target.checked }))}
+              />{" "}
+              启用后台主动推送
+            </label>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={cfg.notify_recovery}
+                onChange={(e) => setCfg((c) => ({ ...c, notify_recovery: e.target.checked }))}
+              />{" "}
+              故障恢复后发送恢复通知
+            </label>
+          </div>
+          <label>
+            防抖冷却时长 (分)
+            <input
+              type="number"
+              min="5"
+              max="1440"
+              value={cfg.cooldown_min}
+              onChange={(e) => setCfg((c) => ({ ...c, cooldown_min: e.target.value }))}
+            />
+          </label>
+          <label>
+            墨水屏低电量提醒阈值 %（0 关闭）
+            <input
+              type="number"
+              min="0"
+              max="50"
+              value={cfg.low_battery_pct}
+              onChange={(e) => setCfg((c) => ({ ...c, low_battery_pct: e.target.value }))}
+            />
+          </label>
+          <label>
+            Bark 推送地址 <span className="muted">{data.has_bark_url ? "(已配置 ✓)" : "(未配置)"}</span>
+            <input
+              type="password"
+              value={cfg.bark_url}
+              placeholder="https://api.day.app/你的Key（留空保持原配置）"
+              onChange={(e) => setCfg((c) => ({ ...c, bark_url: e.target.value }))}
+            />
+          </label>
+          <label>
+            Bark 分组名
+            <input
+              value={cfg.bark_group}
+              placeholder="ePaperHub"
+              onChange={(e) => setCfg((c) => ({ ...c, bark_group: e.target.value }))}
+            />
+          </label>
+          <label>
+            Telegram Bot Token <span className="muted">{data.has_telegram_token ? "(已配置 ✓)" : "(未配置)"}</span>
+            <input
+              type="password"
+              value={cfg.telegram_bot_token}
+              placeholder="123456:ABC...（留空保持原配置）"
+              onChange={(e) => setCfg((c) => ({ ...c, telegram_bot_token: e.target.value }))}
+            />
+          </label>
+          <label>
+            Telegram Chat ID
+            <input
+              value={cfg.telegram_chat_id}
+              placeholder="如 123456789"
+              onChange={(e) => setCfg((c) => ({ ...c, telegram_chat_id: e.target.value }))}
+            />
+          </label>
+          <label className="span-2">
+            通用 Webhook URL <span className="muted">{data.has_webhook_url ? "(已配置 ✓)" : "(未配置)"}</span>
+            <input
+              type="password"
+              value={cfg.webhook_url}
+              placeholder="飞书 / 钉钉 / 企业微信 / ntfy / Home Assistant Webhook（留空保持）"
+              onChange={(e) => setCfg((c) => ({ ...c, webhook_url: e.target.value }))}
+            />
+          </label>
+          <div className="span-2 btn-group" style={{ flexWrap: "wrap" }}>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              保存推送配置
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={sendTest}>
+              发送测试通知
+            </button>
+            {data.has_bark_url && (
+              <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => clearSecret("clear_bark_url")}>
+                清除 Bark
+              </button>
+            )}
+            {data.has_telegram_token && (
+              <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => clearSecret("clear_telegram_token")}>
+                清除 Telegram
+              </button>
+            )}
+            {data.has_webhook_url && (
+              <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => clearSecret("clear_webhook_url")}>
+                清除 Webhook
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+      {testResult && <pre className="code-out">{testResult}</pre>}
+      {!!data?.history?.length && (
+        <div className="stack" style={{ marginTop: 12 }}>
+          <strong>最近推送记录</strong>
+          {data.history.slice(0, 6).map((item, idx) => (
+            <div key={`${item.ts}-${idx}`} className="row-card">
+              <div>
+                <strong>{item.title}</strong> <span className="muted">{date(item.ts)}</span>
+                <div className="muted" style={{ marginTop: 2 }}>{item.body}</div>
+              </div>
+              <span className={"badge" + (item.ok ? "" : " pending")}>{item.ok ? "成功" : "失败"}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </details>
+  );
+}
 
 const emptyHost = () => ({
   id: null,
@@ -288,6 +505,8 @@ export default function Lan({ epoch, onChanged }) {
         </form>
         {testOut && <pre className="code-out">{testOut}</pre>}
       </div>
+
+      <AlertNotifierCard epoch={epoch} />
     </div>
   );
 }

@@ -101,6 +101,17 @@ export default function Releases({ epoch }) {
   const [wave, refreshWave, wErr] = useData(base, epoch);
   const [x4, refreshX4, xErr] = useData(path, epoch);
   const [diag, refreshDiag, dErr] = useData("/api/admin/diag/logs", epoch);
+  const [backups, refreshBackups, bErr] = useData("/api/admin/backups", epoch);
+  const [backingUp, setBackingUp] = useState(false);
+
+  async function runBackupNow() {
+    setBackingUp(true);
+    try {
+      await mutate("/api/admin/backups/run", { method: "POST" }, refreshBackups, "已生成新备份");
+    } finally {
+      setBackingUp(false);
+    }
+  }
   return (
     <div className="stack">
       <section className="card">
@@ -154,6 +165,29 @@ export default function Releases({ epoch }) {
           <p role="alert">读取失败 · {wErr}</p>
         ) : (
           wave && <Publish current={wave} path={base + "/upload"} reload={refreshWave} />
+        )}
+      </section>
+      <section className="card">
+        <div className="card-header">
+          <h3>自动备份（SQLite 与 OTA 台账）</h3>
+          <button type="button" className="btn btn-sm" disabled={backingUp} onClick={runBackupNow}>
+            {backingUp ? "备份中…" : "立即备份"}
+          </button>
+        </div>
+        <p className="muted">每日 03:15 自动执行 SQLite 一致性在线备份并打包 OTA 版本台账与签名清单，滚动保留最近 7 份。</p>
+        {bErr ? (
+          <p role="alert">读取失败 · {bErr}</p>
+        ) : backups && !backups.backups.length ? (
+          <span className="muted">暂无备份记录</span>
+        ) : (
+          backups?.backups.map((b) => (
+            <div key={b.filename} className="row-card">
+              <strong style={{ overflowWrap: "anywhere" }}>{b.filename}</strong>
+              <span className="muted">
+                {(b.size_bytes / 1048576).toFixed(2)} MiB · {date(b.mtime)}
+              </span>
+            </div>
+          ))
         )}
       </section>
       <section className="card">

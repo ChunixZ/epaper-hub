@@ -14,6 +14,10 @@ export default function Overview({ epoch, overview: ov }) {
   const w = ov?.weather;
   const c = ov?.counts;
   const a = ov?.ai_usage;
+  const hist = ov?.telemetry_24h || [];
+  const temps = hist.map((p) => p.temp_c).filter((v) => v != null);
+  const hums = hist.map((p) => p.hum_pct).filter((v) => v != null);
+  const bats = hist.map((p) => p.bat_pct).filter((v) => v != null);
   const stats = [
     ["室内温度", measure(t?.temp_c, " °C")],
     ["相对湿度", measure(t?.hum_pct, "%")],
@@ -41,6 +45,14 @@ export default function Overview({ epoch, overview: ov }) {
             </div>
           ))}
         </div>
+        {hist.length > 0 && (
+          <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
+            近 24 小时采样 {hist.length} 次
+            {temps.length > 0 && ` · 温度 ${Math.min(...temps).toFixed(1)}–${Math.max(...temps).toFixed(1)} °C`}
+            {hums.length > 0 && ` · 湿度 ${Math.min(...hums).toFixed(0)}–${Math.max(...hums).toFixed(0)}%`}
+            {bats.length >= 2 && ` · 电量 ${bats[0]}% → ${bats[bats.length - 1]}%`}
+          </p>
+        )}
       </section>
       <details
         className="card"

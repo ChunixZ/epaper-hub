@@ -1,7 +1,166 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, apiJson, toast } from "./api";
-import { useData } from "./resources";
+import { date, useData } from "./resources";
 import X4Fonts from "./X4Fonts";
+
+function RssDigestCard({ epoch, onGenerated }) {
+  const [open, setOpen] = useState(false);
+  const [data, reload, error] = useData("/api/admin/rss", epoch, open);
+  const [enabled, setEnabled] = useState(false);
+  const [keepDays, setKeepDays] = useState(7);
+  const [feeds, setFeeds] = useState([]);
+  const [newName, setNewName] = useState("");
+  const [newUrl, setNewUrl] = useState("");
+  const [newMax, setNewMax] = useState(5);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    setEnabled(!!data.enabled);
+    setKeepDays(data.keep_days ?? 7);
+    setFeeds(data.feeds || []);
+  }, [data]);
+
+  async function saveRss(nextEnabled = enabled, nextKeep = keepDays, nextFeeds = feeds) {
+    setBusy(true);
+    try {
+      await apiJson("/api/admin/rss", "PUT", {
+        enabled: nextEnabled,
+        keep_days: Number(nextKeep || 7),
+        feeds: nextFeeds,
+      });
+      toast("RSS 订阅配置已保存");
+      reload();
+    } catch (err) {
+      toast("保存失败: " + err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addFeed(e) {
+    e.preventDefault();
+    const url = newUrl.trim();
+    if (!url) return;
+    const next = [...feeds, { name: newName.trim() || url, url, max_items: Number(newMax || 5), enabled: true }];
+    await saveRss(enabled, keepDays, next);
+    setNewName("");
+    setNewUrl("");
+  }
+
+  async function runNow() {
+    setBusy(true);
+    try {
+      const res = await api("/api/admin/rss/run", { method: "POST", timeoutMs: 60000 });
+      toast(`已生成《${res.title}》（${res.articles} 篇文章）`);
+      reload();
+      onGenerated?.();
+    } catch (err) {
+      toast("抓取失败: " + err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="card" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>RSS 每日自动推书（同步至 X4 无线书库与微雪）</summary>
+      <p className="muted" style={{ marginTop: 8 }}>
+        每天 07:30 自动抓取已启用的 RSS / Atom 订阅源，合并排版为《每日精选》入库，X4 无线书库与微雪书架可直接下载阅读。
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {data && (
+        <div className="stack">
+          <div className="btn-group" style={{ flexWrap: "wrap", alignItems: "center" }}>
+            <label className="inline">
+              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> 启用每日 07:30 自动生成
+            </label>
+            <label className="inline">
+              保留天数{" "}
+              <input
+                type="number"
+                min="1"
+                max="30"
+                style={{ width: 68 }}
+                value={keepDays}
+                onChange={(e) => setKeepDays(e.target.value)}
+              />
+            </label>
+            <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => saveRss()}>
+              保存设置
+            </button>
+            <button type="button" className="btn btn-sm" disabled={busy || !feeds.length} onClick={runNow}>
+              {busy ? "抓取中…" : "立即抓取生成今日精选"}
+            </button>
+          </div>
+          {data.last_run_ts > 0 && (
+            <div className="muted">
+              最近抓取：{date(data.last_run_ts)}
+              {data.last_result?.ok ? ` · 收录 ${data.last_result.articles} 篇` : data.last_result?.error ? ` · ${data.last_result.error}` : ""}
+            </div>
+          )}
+          <form className="form-grid" onSubmit={addFeed}>
+            <label>
+              订阅名称
+              <input value={newName} placeholder="如：阮一峰周刊 / Hacker News" onChange={(e) => setNewName(e.target.value)} />
+            </label>
+            <label>
+              单源条数 (1-20)
+              <input type="number" min="1" max="20" value={newMax} onChange={(e) => setNewMax(e.target.value)} />
+            </label>
+            <label className="span-2">
+              RSS / Atom 地址
+              <div className="btn-group" style={{ marginTop: 4 }}>
+                <input
+                  required
+                  style={{ flex: 1 }}
+                  value={newUrl}
+                  placeholder="https://example.com/feed.xml"
+                  onChange={(e) => setNewUrl(e.target.value)}
+                />
+                <button type="submit" className="btn" disabled={busy}>
+                  + 添加订阅
+                </button>
+              </div>
+            </label>
+          </form>
+          {feeds.map((f, idx) => (
+            <div key={f.id || f.url} className="row-card">
+              <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={f.enabled !== false}
+                    onChange={(e) => {
+                      const next = feeds.map((item, i) => (i === idx ? { ...item, enabled: e.target.checked } : item));
+                      setFeeds(next);
+                      saveRss(enabled, keepDays, next);
+                    }}
+                  />
+                  <strong>{f.name}</strong> <span className="muted">（最多 {f.max_items || 5} 篇）</span>
+                </label>
+                <div className="muted">{f.url}</div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busy}
+                onClick={() => {
+                  const next = feeds.filter((_, i) => i !== idx);
+                  setFeeds(next);
+                  saveRss(enabled, keepDays, next);
+                }}
+              >
+                删除
+              </button>
+            </div>
+          ))}
+          {!feeds.length && <div className="muted">暂无 RSS 订阅源</div>}
+        </div>
+      )}
+    </details>
+  );
+}
 
 function Shelf({ books, reload, onChanged }) {
   const [query, setQuery] = useState("");
@@ -219,6 +378,14 @@ export default function Books({ epoch, overview, onChanged }) {
         </div>
         <Shelf books={books} reload={reloadBooks} onChanged={onChanged} />
       </div>
+
+      <RssDigestCard
+        epoch={epoch}
+        onGenerated={() => {
+          reloadBooks();
+          onChanged?.();
+        }}
+      />
 
       <X4Fonts epoch={epoch} />
 

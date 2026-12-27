@@ -16,6 +16,7 @@ from backend.media.converters import (
 from backend.runtime import (
     host_monitor,
     mijia_svc,
+    notifier_svc,
     store,
     usage_svc,
     verify_admin,
@@ -312,3 +313,25 @@ async def admin_list_backups():
 @router.post("/api/admin/backups/run", dependencies=[Depends(verify_admin)])
 async def admin_run_backup(keep: int = 7):
     return await asyncio.to_thread(create_backup, store, keep)
+
+
+@router.get("/api/admin/notifications", dependencies=[Depends(verify_admin)])
+async def admin_get_notifications():
+    return notifier_svc.get_config()
+
+
+@router.put("/api/admin/notifications", dependencies=[Depends(verify_admin)])
+async def admin_update_notifications(body: Dict[str, Any]):
+    try:
+        return {"ok": True, **notifier_svc.update_config(body)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/api/admin/notifications/test", dependencies=[Depends(verify_admin)])
+async def admin_test_notifications():
+    return await notifier_svc.send_message(
+        "🔔 ePaper Hub 测试通知",
+        "网关主动推送渠道连通正常，主机异常与设备低电量将自动提醒。",
+        event="test",
+    )
