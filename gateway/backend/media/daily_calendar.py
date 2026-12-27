@@ -252,7 +252,12 @@ def ensure_daily_calendar(store, force: bool = False) -> Dict[str, Any]:
     return meta
 
 
-def generate_morning_brief(store, weather: Optional[Dict[str, Any]] = None, hosts: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def generate_morning_brief(
+    store,
+    weather: Optional[Dict[str, Any]] = None,
+    hosts: Optional[List[Dict[str, Any]]] = None,
+    calendar_events: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Generate a crisp 200x200 1-bit daily morning briefing card (Weather + Lunar + Indoor + LAN Health)."""
     tz = datetime.timezone(datetime.timedelta(hours=8))
     today = datetime.datetime.now(tz).date()
@@ -301,8 +306,16 @@ def generate_morning_brief(store, weather: Optional[Dict[str, Any]] = None, host
 
     draw.rectangle((8, 158, 191, 159), fill=0)
     seed = int(hashlib.md5(today.isoformat().encode()).hexdigest()[:8], 16)
-    draw.text((8, 166), f"宜 {GOOD_LIST[seed % len(GOOD_LIST)]}", fill=0, font=f_sm)
-    draw.text((8, 182), QUOTES[(seed // 13) % len(QUOTES)][:15], fill=0, font=f_sm)
+    ev_list = [e for e in (calendar_events or []) if e.get("title")]
+    if ev_list:
+        ev = ev_list[0]
+        when = "全天" if ev.get("all_day") else (ev.get("start_time") or ev.get("date", "")[5:])
+        prefix = "今日" if ev.get("is_today") else ev.get("date", "")[5:]
+        draw.text((8, 166), f"日程 {prefix} {when}"[:16], fill=0, font=f_sm)
+        draw.text((8, 182), str(ev["title"])[:15], fill=0, font=f_sm)
+    else:
+        draw.text((8, 166), f"宜 {GOOD_LIST[seed % len(GOOD_LIST)]}", fill=0, font=f_sm)
+        draw.text((8, 182), QUOTES[(seed // 13) % len(QUOTES)][:15], fill=0, font=f_sm)
     draw.rectangle((0, 0, 199, 199), outline=0, width=2)
 
     bw = img.point(lambda p: 255 if p > 150 else 0, mode="1")

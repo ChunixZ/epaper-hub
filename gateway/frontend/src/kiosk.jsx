@@ -321,6 +321,16 @@ function Kiosk() {
             </div>
           </div>
           {data.alert_banner && <div role="alert">{data.alert_banner}</div>}
+          {data.calendar_events?.length > 0 && (
+            <div className="metric-box">
+              <div className="metric-lbl">近期日程</div>
+              {data.calendar_events.slice(0, 3).map((ev, idx) => (
+                <div key={`${ev.date}-${idx}`} className="metric-sub" style={{ marginTop: 4 }}>
+                  <strong>{ev.is_today ? "今日" : ev.date.slice(5)}</strong> {ev.all_day ? "全天" : ev.start_time} · {ev.title}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="metric-box" style={{ marginTop: "auto" }}>
             <div className="metric-lbl">每小时一词</div>
             <div className="vocab-word">{v.word || "—"}</div>

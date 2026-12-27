@@ -152,20 +152,31 @@ def _validate_public_http_url(url: str) -> str:
     return parsed.geturl()
 
 
-async def import_book_from_url(store, url: str) -> Dict[str, Any]:
+async def import_book_from_url(
+    store,
+    url: str,
+    *,
+    custom_title: str = "",
+    transport: Any = None,
+    validate_url: bool = True,
+) -> Dict[str, Any]:
+    import datetime
     import httpx
     import trafilatura
-    from urllib.parse import urljoin
+    from urllib.parse import urljoin, urlparse
 
     max_bytes = 10 * 1024 * 1024
-    current = await asyncio.to_thread(_validate_public_http_url, url)
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+    current = await asyncio.to_thread(_validate_public_http_url, url) if validate_url else url.strip()
+    client_kwargs: Dict[str, Any] = {"timeout": 15.0, "follow_redirects": False}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    async with httpx.AsyncClient(**client_kwargs) as client:
         raw = bytearray()
         for _ in range(5):
             async with client.stream("GET", current, headers={"User-Agent": "Mozilla/5.0 ePaperHub/1.0"}) as r:
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
                     nxt = urljoin(current, r.headers["location"])
-                    current = await asyncio.to_thread(_validate_public_http_url, nxt)
+                    current = await asyncio.to_thread(_validate_public_http_url, nxt) if validate_url else nxt
                     continue
                 r.raise_for_status()
                 raw.clear()
@@ -177,13 +188,43 @@ async def import_book_from_url(store, url: str) -> Dict[str, Any]:
                 break
         else:
             raise ValueError("重定向次数过多")
+    soup = BeautifulSoup(html, "html.parser")
     extracted = trafilatura.extract(html, include_comments=False, include_tables=True) or ""
     if not extracted.strip():
-        soup = BeautifulSoup(html, "html.parser")
-        extracted = soup.get_text("\n", strip=True)
-    soup = BeautifulSoup(html, "html.parser")
-    title = (soup.title.get_text(strip=True) if soup.title else current)[:48]
-    return await asyncio.to_thread(convert_book_bytes, store, f"{title}.txt", extracted.encode("utf-8"))
+        clean_soup = BeautifulSoup(html, "html.parser")
+        for tag in clean_soup(["script", "style", "nav", "header", "footer", "aside", "form", "iframe", "noscript"]):
+            tag.decompose()
+        main_node = clean_soup.find("article") or clean_soup.find("main") or clean_soup.body or clean_soup
+        for br in main_node.find_all("br"):
+            br.replace_with("\n")
+        for blk in main_node.find_all(["p", "div", "li", "blockquote", "h1", "h2", "h3", "h4"]):
+            blk.append("\n")
+        lines = [ln.strip() for ln in main_node.get_text().splitlines()]
+        extracted = "\n".join(ln for ln in lines if ln)
+    if not extracted.strip():
+        raise ValueError("未能从网页中提取正文内容")
+
+    og_title = soup.find("meta", attrs={"property": "og:title"})
+    h1 = soup.find("h1")
+    detected_title = (
+        (custom_title or "").strip()
+        or ((og_title.get("content") or "").strip() if og_title else "")
+        or (h1.get_text(strip=True) if h1 else "")
+        or (soup.title.get_text(strip=True) if soup.title else "")
+        or urlparse(current).netloc
+        or "网页文章"
+    )[:48]
+    tz = datetime.timezone(datetime.timedelta(hours=8))
+    stamp = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+    host = urlparse(current).netloc or current
+    body_text = f"{detected_title}\n来源：{host} · 收录于 {stamp}\n{'─' * 24}\n\n{extracted.strip()}\n"
+    meta = await asyncio.to_thread(convert_book_bytes, store, f"{detected_title}.txt", body_text.encode("utf-8"))
+    meta_path = store.data_dir / "books" / meta["id"] / "meta.json"
+    if meta_path.is_file():
+        meta["source"] = "read_later"
+        meta["source_url"] = current[:300]
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return meta
 
 
 def list_books(store) -> List[Dict[str, Any]]:

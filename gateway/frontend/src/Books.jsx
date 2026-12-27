@@ -231,6 +231,7 @@ export default function Books({ epoch, overview, onChanged }) {
   const [booksData, reloadBooks, booksErr] = useData("/api/admin/books", epoch);
   const [fontsData, reloadFonts, fontsErr] = useData("/api/admin/fonts", epoch);
   const [bookUrl, setBookUrl] = useState("");
+  const [bookTitle, setBookTitle] = useState("");
   const [busyBook, setBusyBook] = useState(false);
   const [starterBooksBusy, setStarterBooksBusy] = useState(false);
   const [busyFont, setBusyFont] = useState(false);
@@ -266,9 +267,15 @@ export default function Books({ epoch, overview, onChanged }) {
     if (!url) return;
     setBusyBook(true);
     try {
-      await apiJson("/api/admin/books/url", "POST", { url }, { timeoutMs: 60000 });
+      const res = await apiJson(
+        "/api/admin/books/url",
+        "POST",
+        { url, ...(bookTitle.trim() ? { title: bookTitle.trim() } : {}) },
+        { timeoutMs: 60000 },
+      );
       setBookUrl("");
-      toast("网页正文已抓取并入库");
+      setBookTitle("");
+      toast(`《${res.book?.title || "网页文章"}》已抓取入库，X4 无线书库可直接下载`);
       reloadBooks();
       onChanged?.();
     } catch (err) {
@@ -365,15 +372,21 @@ export default function Books({ epoch, overview, onChanged }) {
             {busyBook ? "处理中..." : "上传并转换"}
           </button>
         </div>
-        <div className="btn-group" style={{ marginTop: 10 }}>
+        <div className="btn-group" style={{ marginTop: 10, flexWrap: "wrap" }}>
           <input
-            style={{ flex: 1 }}
+            style={{ flex: 2, minWidth: 200 }}
             value={bookUrl}
-            placeholder="粘贴网页/博客/新闻 URL，自动抓取正文生成电子书..."
+            placeholder="稍后阅读：粘贴文章 / 博客 URL 自动抓取正文入库..."
             onChange={(e) => setBookUrl(e.target.value)}
           />
-          <button type="button" className="btn" disabled={busyBook} onClick={importBookUrl}>
-            抓取网页
+          <input
+            style={{ flex: 1, minWidth: 140 }}
+            value={bookTitle}
+            placeholder="自定义书名（选填）"
+            onChange={(e) => setBookTitle(e.target.value)}
+          />
+          <button type="button" className="btn" disabled={busyBook || !bookUrl.trim()} onClick={importBookUrl}>
+            {busyBook ? "抓取中..." : "抓取网页入库"}
           </button>
         </div>
         <Shelf books={books} reload={reloadBooks} onChanged={onChanged} />

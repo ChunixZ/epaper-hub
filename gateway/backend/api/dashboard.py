@@ -22,6 +22,7 @@ from backend.media.daily_calendar import ensure_daily_calendar, solar_to_lunar
 from backend.media.renderer import render_screen_png
 from backend.media.x4_note import note_bitmap
 from backend.runtime import (
+    calendar_svc,
     host_monitor,
     mijia_svc,
     store,
@@ -113,6 +114,7 @@ def _build_kiosk_snapshot() -> Dict[str, Any]:
             "month_usd": usage.get("official_month_usd", usage["month_usd"]),
         },
         "vocab_word": word_today,
+        "calendar_events": calendar_svc.get_upcoming(days=3)[:8],
     }
 
 

@@ -453,6 +453,9 @@ class Gateway(unittest.TestCase):
             "/api/admin/overview",
             "/api/admin/books",
             "/api/admin/diag/logs",
+            "/api/admin/calendar",
+            "/api/admin/hosts/events",
+            "/api/admin/devices/esp32-s3-epaper-154/reporting",
         ]:
             self.http.get(path).raise_for_status()
         self.assertEqual(self.http.get("/internal/registry").status_code, 404)

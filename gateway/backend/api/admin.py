@@ -14,6 +14,7 @@ from backend.media.converters import (
     list_photos,
 )
 from backend.runtime import (
+    calendar_svc,
     host_monitor,
     mijia_svc,
     notifier_svc,
@@ -75,6 +76,7 @@ async def admin_overview():
         "telemetry_24h": store.get_recent_telemetry(24),
         "weather": weather_svc.get_cached(),
         "hosts": host_monitor.get_cached(),
+        "calendar_events": calendar_svc.get_upcoming(days=7),
         "mijia": mijia_svc.get_status(),
         "ai_usage": usage_svc.get_summary(),
         "counts": {
@@ -210,6 +212,16 @@ async def admin_refresh_hosts():
     return {"ok": True, "hosts": data}
 
 
+@router.get("/api/admin/hosts/events", dependencies=[Depends(verify_admin)])
+async def admin_host_events(limit: int = 30):
+    return {"events": store.list_host_events(limit=limit)}
+
+
+@router.get("/api/admin/hosts/{host_id}/history", dependencies=[Depends(verify_admin)])
+async def admin_host_history(host_id: int, hours: int = 24):
+    return {"host_id": host_id, "hours": hours, "points": store.get_host_history(host_id, hours=hours)}
+
+
 # --- Mi Home ---
 
 
@@ -335,3 +347,22 @@ async def admin_test_notifications():
         "网关主动推送渠道连通正常，主机异常与设备低电量将自动提醒。",
         event="test",
     )
+
+
+@router.get("/api/admin/calendar", dependencies=[Depends(verify_admin)])
+async def admin_get_calendar():
+    return calendar_svc.get_config()
+
+
+@router.put("/api/admin/calendar", dependencies=[Depends(verify_admin)])
+async def admin_update_calendar(body: Dict[str, Any]):
+    try:
+        cfg = await asyncio.to_thread(calendar_svc.update_config, body)
+        return {"ok": True, **cfg}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/api/admin/calendar/refresh", dependencies=[Depends(verify_admin)])
+async def admin_refresh_calendar():
+    return await calendar_svc.refresh(force=True)

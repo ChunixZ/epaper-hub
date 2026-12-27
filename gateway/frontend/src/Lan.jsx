@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, apiJson, toast } from "./api";
 import { date, useData } from "./resources";
+import Sparkline from "./Sparkline";
 
 function AlertNotifierCard({ epoch }) {
   const [open, setOpen] = useState(false);
@@ -244,6 +245,10 @@ export default function Lan({ epoch, onChanged }) {
   const [form, setForm] = useState(emptyHost);
   const [busy, setBusy] = useState(false);
   const [testOut, setTestOut] = useState("");
+  const [histHostId, setHistHostId] = useState(0);
+  const [histData, , histErr] = useData(histHostId ? `/api/admin/hosts/${histHostId}/history?hours=24` : "", epoch, !!histHostId);
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const [eventsData, reloadEvents] = useData("/api/admin/hosts/events?limit=30", epoch, eventsOpen);
   const hosts = data?.hosts || [];
 
   const update = (patch) => setForm((f) => ({ ...f, ...patch }));
@@ -393,6 +398,13 @@ export default function Lan({ epoch, onChanged }) {
                     </div>
                   </div>
                   <div className="btn-group">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setHistHostId(histHostId === h.id ? 0 : h.id)}
+                    >
+                      {histHostId === h.id ? "收起曲线" : "24h 曲线"}
+                    </button>
                     <button type="button" className="btn btn-sm" onClick={() => editHost(h)}>
                       编辑
                     </button>
@@ -410,6 +422,19 @@ export default function Lan({ epoch, onChanged }) {
             })
           )}
         </div>
+        {histHostId > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div className="muted" style={{ marginBottom: 6 }}>
+              主机 #{histHostId} 近 24 小时采样曲线（每 5 分钟记录 1 次）
+            </div>
+            {histErr && <p role="alert">{histErr}</p>}
+            <div className="stat-grid">
+              <Sparkline title="CPU 使用率" points={histData?.points || []} valueKey="cpu_pct" unit="%" color="#2563eb" decimals={1} />
+              <Sparkline title="主机温度" points={histData?.points || []} valueKey="temp_c" unit="°C" color="#d97706" decimals={1} />
+              <Sparkline title="内存使用率" points={histData?.points || []} valueKey="mem_pct" unit="%" color="#16a34a" decimals={1} />
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="card">
@@ -505,6 +530,26 @@ export default function Lan({ epoch, onChanged }) {
         </form>
         {testOut && <pre className="code-out">{testOut}</pre>}
       </div>
+
+      <details className="card" onToggle={(e) => setEventsOpen(e.currentTarget.open)}>
+        <summary>主机状态与告警事件时间线</summary>
+        <div className="btn-group" style={{ marginTop: 8, marginBottom: 8 }}>
+          <button type="button" className="btn btn-sm" onClick={reloadEvents}>
+            刷新记录
+          </button>
+        </div>
+        {eventsData?.events?.length ? (
+          <div className="stack">
+            {eventsData.events.map((ev) => (
+              <div key={ev.id} className="muted">
+                {date(ev.ts)} · <strong>[{ev.kind}]</strong> {ev.message}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="muted">暂无上下线或指标告警变更记录</div>
+        )}
+      </details>
 
       <AlertNotifierCard epoch={epoch} />
     </div>

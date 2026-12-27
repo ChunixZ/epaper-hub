@@ -8,6 +8,7 @@ from typing import Dict, Optional
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Header, HTTPException, Request
 
+from backend.collectors.calendar_ics import CalendarService
 from backend.collectors.host_monitor import HostMonitorService
 from backend.collectors.mijia_collector import MijiaService
 from backend.collectors.notifier import NotifierService
@@ -22,6 +23,7 @@ from backend.voice.pipeline import VoicePipelineService
 store = ConfigStore()
 ensure_starter_vocab(store)
 notifier_svc = NotifierService(store)
+calendar_svc = CalendarService(store)
 host_monitor = HostMonitorService(store, notifier=notifier_svc)
 weather_svc = WeatherService(store)
 mijia_svc = MijiaService(store)

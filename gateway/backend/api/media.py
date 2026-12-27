@@ -38,6 +38,7 @@ from backend.media.rss_digest import generate_rss_digest, get_rss_config, save_r
 from backend.media.starter_pack import install_starter_books, install_starter_fonts
 from backend.media.starter_photos import install_starter_photos
 from backend.runtime import (
+    calendar_svc,
     host_monitor,
     store,
     verify_admin,
@@ -213,10 +214,25 @@ async def admin_upload_book(file: UploadFile = File(...)):
 @router.post("/api/admin/books/url", dependencies=[Depends(verify_admin)])
 async def admin_import_url(body: Dict[str, Any]):
     url = (body.get("url") or "").strip()
+    title = (body.get("title") or "").strip()
     if not url:
         raise HTTPException(status_code=400, detail="URL required")
     try:
-        meta = await import_book_from_url(store, url)
+        meta = await import_book_from_url(store, url, custom_title=title)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "book": meta}
+
+
+@router.post("/api/v1/books/url", dependencies=[Depends(verify_device)])
+async def device_import_url(body: Dict[str, Any]):
+    """Read-Later endpoint callable from iOS Shortcuts / companion tools via device token."""
+    url = (body.get("url") or "").strip()
+    title = (body.get("title") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="URL required")
+    try:
+        meta = await import_book_from_url(store, url, custom_title=title)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "book": meta}
@@ -514,18 +530,18 @@ async def admin_daily_calendar_toggle(body: Dict[str, Any]):
 async def device_morning_brief_epimg():
     p = store.data_dir / "photos" / "morning_brief.epimg"
     if not p.exists():
-        generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached())
+        generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached(), calendar_svc.get_upcoming(days=2))
     return FileResponse(p, media_type="application/octet-stream", filename="morning_brief.epimg")
 
 
 @router.get("/api/admin/daily/brief", dependencies=[Depends(verify_admin)])
 async def admin_morning_brief_generate():
-    return generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached())
+    return generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached(), calendar_svc.get_upcoming(days=2))
 
 
 @router.get("/api/admin/daily/brief.png")
 async def admin_morning_brief_png():
     p = store.data_dir / "photos" / "morning_brief.png"
     if not p.exists():
-        generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached())
+        generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached(), calendar_svc.get_upcoming(days=2))
     return FileResponse(p, media_type="image/png")

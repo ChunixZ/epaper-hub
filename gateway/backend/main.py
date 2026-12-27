@@ -10,6 +10,7 @@ from backend.backup_svc import create_backup
 from backend.media.daily_calendar import ensure_daily_calendar, generate_morning_brief
 from backend.media.rss_digest import generate_rss_digest
 from backend.runtime import (
+    calendar_svc,
     host_monitor,
     mijia_svc,
     notifier_svc,
@@ -29,6 +30,7 @@ async def lifespan(app: FastAPI):
     scheduler.add_job(weather_svc.refresh, "interval", minutes=20, id="weather", max_instances=1)
     scheduler.add_job(mijia_svc.refresh, "interval", seconds=120, id="mijia", max_instances=1)
     scheduler.add_job(usage_svc.refresh_org_costs, "interval", minutes=30, id="openai_costs", max_instances=1)
+    scheduler.add_job(calendar_svc.refresh, "interval", minutes=30, id="calendar_ics", max_instances=1)
     scheduler.add_job(notifier_svc.evaluate_devices, "interval", minutes=15, id="device_alerts", max_instances=1)
     scheduler.add_job(
         lambda: ensure_daily_calendar(store, force=True),
@@ -47,7 +49,7 @@ async def lifespan(app: FastAPI):
         max_instances=1,
     )
     scheduler.add_job(
-        lambda: generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached()),
+        lambda: generate_morning_brief(store, weather_svc.get_cached(), host_monitor.get_cached(), calendar_svc.get_upcoming(days=2)),
         "cron",
         hour=8,
         minute=0,
@@ -71,6 +73,14 @@ async def lifespan(app: FastAPI):
         max_instances=1,
     )
     scheduler.add_job(
+        lambda: store.prune_old_host_history(7),
+        "cron",
+        hour=3,
+        minute=35,
+        id="prune_host_history",
+        max_instances=1,
+    )
+    scheduler.add_job(
         lambda: store.prune_old_ai_usage(90),
         "cron",
         hour=3,
@@ -81,6 +91,7 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     try:
         store.prune_old_telemetry(30)
+        store.prune_old_host_history(7)
         store.prune_old_ai_usage(90)
         ensure_daily_calendar(store, force=False)
     except Exception:
@@ -90,8 +101,9 @@ async def lifespan(app: FastAPI):
         try:
             await host_monitor.refresh_all()
             await weather_svc.refresh()
+            await calendar_svc.refresh()
             await asyncio.to_thread(
-                generate_morning_brief, store, weather_svc.get_cached(), host_monitor.get_cached()
+                generate_morning_brief, store, weather_svc.get_cached(), host_monitor.get_cached(), calendar_svc.get_upcoming(days=2)
             )
             if mijia_svc.logged_in:
                 await mijia_svc.refresh()

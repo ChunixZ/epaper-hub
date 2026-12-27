@@ -1,8 +1,107 @@
 import X4Pairing from "./X4Pairing";
 import X4Dashboard from "./X4Dashboard";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { apiJson, toast } from "./api";
 import { useData, mutate, date } from "./resources";
 const builtin = ["web-kiosk", "esp32-s3-epaper-154", "xteink-x4"];
+const REPORT_INTERVALS = [
+  [0, "关闭"],
+  [15, "15 分钟"],
+  [30, "30 分钟"],
+  [60, "1 小时（默认）"],
+  [120, "2 小时"],
+  [360, "6 小时"],
+  [1440, "24 小时"],
+];
+
+function WavesharePowerCard({ epoch }) {
+  const [open, setOpen] = useState(false);
+  const [data, reload, error] = useData("/api/admin/devices/esp32-s3-epaper-154/reporting", epoch, open);
+  const [minutes, setMinutes] = useState(60);
+  const [quietEnabled, setQuietEnabled] = useState(false);
+  const [quietStart, setQuietStart] = useState(0);
+  const [quietEnd, setQuietEnd] = useState(7);
+  const [lowBat, setLowBat] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    setMinutes(data.interval_minutes ?? 60);
+    setQuietEnabled(!!data.quiet_enabled);
+    setQuietStart(data.quiet_start_hour ?? 0);
+    setQuietEnd(data.quiet_end_hour ?? 7);
+    setLowBat(data.low_bat_backoff !== false);
+  }, [data]);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiJson("/api/admin/devices/esp32-s3-epaper-154/reporting", "PUT", {
+        interval_minutes: Number(minutes),
+        quiet_enabled: quietEnabled,
+        quiet_start_hour: Number(quietStart),
+        quiet_end_hour: Number(quietEnd),
+        low_bat_backoff: lowBat,
+      });
+      toast("微雪定时上报与省电策略已保存");
+      reload();
+    } catch (err) {
+      toast("保存失败: " + err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="card" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>微雪 1.54 定时上报与省电策略</summary>
+      <p className="muted" style={{ marginTop: 8 }}>
+        配置 Wi-Fi 独立定时上报周期、夜间静默免打扰时段（暂停定时联网上报），以及低电量（≤ 25%）自动倍增周期省电。设备下次联网时自动领取。
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {data && (
+        <form className="form-grid" onSubmit={save}>
+          <label>
+            定时上报周期
+            <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
+              {REPORT_INTERVALS.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            静默开始小时 (0-23)
+            <input type="number" min="0" max="23" value={quietStart} disabled={!quietEnabled} onChange={(e) => setQuietStart(e.target.value)} />
+          </label>
+          <label>
+            静默结束小时 (0-23)
+            <input type="number" min="0" max="23" value={quietEnd} disabled={!quietEnabled} onChange={(e) => setQuietEnd(e.target.value)} />
+          </label>
+          <div className="check-row">
+            <label className="inline">
+              <input type="checkbox" checked={quietEnabled} onChange={(e) => setQuietEnabled(e.target.checked)} /> 启用夜间静默（如 0–7 点跳过 Wi-Fi 上报）
+            </label>
+            <label className="inline">
+              <input type="checkbox" checked={lowBat} onChange={(e) => setLowBat(e.target.checked)} /> 低电量 (≤25%) 自动倍增上报间隔
+            </label>
+          </div>
+          <div className="span-2 btn-group" style={{ alignItems: "center" }}>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+              {busy ? "保存中…" : "保存省电配置"}
+            </button>
+            <span className="muted">
+              设备已应用：{data.applied_interval_minutes != null ? data.applied_interval_minutes + " 分钟" : "未确认"}
+              {data.last_report ? ` · 最近上报 ${date(data.last_report)}` : ""}
+            </span>
+          </div>
+        </form>
+      )}
+    </details>
+  );
+}
 function screen(d) {
   const q = new URLSearchParams({
     w: d.width,
@@ -194,6 +293,7 @@ export default function Devices({ epoch, compact = false }) {
         )}
       </div>
       {!compact && reader && <X4Dashboard key={reader.id} reader={reader} epoch={epoch} />}
+      {!compact && <WavesharePowerCard epoch={epoch} />}
       {!compact && (
         <details className="card">
           <summary>注册屏幕</summary>

@@ -134,6 +134,8 @@ func New(db *sql.DB, data string, transport http.RoundTripper) *Handler {
 	device("GET /api/v1/devices/xteink-x4", s.readers)
 	device("GET /api/v1/devices/{id}/reporting", s.reporting)
 	device("PUT /api/v1/devices/{id}/reporting", s.reporting)
+	admin("GET /api/admin/devices/{id}/reporting", s.reporting)
+	admin("PUT /api/admin/devices/{id}/reporting", s.reporting)
 	device("GET /api/v1/ota/latest", s.waveInfo)
 	device("GET /api/v1/ota/firmware.bin", s.waveDownload)
 	admin("GET /api/admin/ota", s.waveInfo)

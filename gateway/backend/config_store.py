@@ -89,6 +89,7 @@ class ConfigStore:
         self.db_path = self.data_dir / "gateway.db"
         self.key_path = self.data_dir / ".secret.key"
         self._fernet = self._init_fernet()
+        self._last_host_sample_ts: Dict[int, int] = {}
         self._init_db()
 
     def _init_fernet(self) -> Fernet:
@@ -259,6 +260,27 @@ class ConfigStore:
                     psram_free INTEGER DEFAULT 0,
                     events_json TEXT DEFAULT '[]'
                 );
+                CREATE TABLE IF NOT EXISTS host_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    host_id INTEGER NOT NULL,
+                    online INTEGER NOT NULL,
+                    cpu_pct REAL,
+                    mem_pct REAL,
+                    disk_pct REAL,
+                    temp_c REAL,
+                    ping_ms REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_host_history_hid_ts ON host_history(host_id, ts);
+                CREATE TABLE IF NOT EXISTS host_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    host_id INTEGER NOT NULL,
+                    host_name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    message TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_host_events_ts ON host_events(ts);
                 """
             )
             # Existing readings predate USB reporting. NULL means unknown.
@@ -713,3 +735,91 @@ class ConfigStore:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM device_diag_logs")
             return int(cur.rowcount or 0)
+
+    # --- LAN Host History & Event Timeline ---
+    def record_host_samples(self, results: List[Dict[str, Any]], min_interval_sec: int = 300) -> int:
+        now = int(time.time())
+        rows = []
+        for h in results:
+            hid = int(h.get("id") or 0)
+            if hid <= 0:
+                continue
+            last_ts = self._last_host_sample_ts.get(hid, 0)
+            if min_interval_sec > 0 and now - last_ts < min_interval_sec:
+                continue
+            self._last_host_sample_ts[hid] = now
+            rows.append((
+                int(h.get("ts") or now),
+                hid,
+                1 if h.get("online") else 0,
+                h.get("cpu_pct"),
+                h.get("mem_pct"),
+                h.get("disk_pct"),
+                h.get("temp_c"),
+                h.get("ping_ms"),
+            ))
+        if not rows:
+            return 0
+        with self._conn() as conn:
+            conn.executemany(
+                """
+                INSERT INTO host_history (ts, host_id, online, cpu_pct, mem_pct, disk_pct, temp_c, ping_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def prune_old_host_history(self, retain_days: int = 7) -> int:
+        cutoff = int(time.time()) - max(1, retain_days) * 86400
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM host_history WHERE ts < ?", (cutoff,))
+            return int(cur.rowcount or 0)
+
+    def get_host_history(self, host_id: int, hours: int = 24, max_points: int = 96) -> List[Dict[str, Any]]:
+        since = int(time.time()) - max(1, min(168, int(hours))) * 3600
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT ts, online, cpu_pct, mem_pct, disk_pct, temp_c, ping_ms
+                FROM host_history
+                WHERE host_id = ? AND ts >= ?
+                ORDER BY ts ASC, id ASC
+                """,
+                (int(host_id), since),
+            ).fetchall()
+        items = [
+            {
+                "ts": int(r["ts"]),
+                "online": bool(r["online"]),
+                "cpu_pct": r["cpu_pct"],
+                "mem_pct": r["mem_pct"],
+                "disk_pct": r["disk_pct"],
+                "temp_c": r["temp_c"],
+                "ping_ms": r["ping_ms"],
+            }
+            for r in rows
+        ]
+        if len(items) > max_points:
+            step = len(items) / float(max_points)
+            items = [items[int(i * step)] for i in range(max_points - 1)] + [items[-1]]
+        return items
+
+    def record_host_event(self, host_id: int, host_name: str, kind: str, message: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO host_events (ts, host_id, host_name, kind, message) VALUES (?, ?, ?, ?, ?)",
+                (int(time.time()), int(host_id), str(host_name)[:64], str(kind)[:24], str(message)[:200]),
+            )
+            conn.execute(
+                "DELETE FROM host_events WHERE id NOT IN (SELECT id FROM host_events ORDER BY id DESC LIMIT 200)"
+            )
+
+    def list_host_events(self, limit: int = 30) -> List[Dict[str, Any]]:
+        lim = max(1, min(int(limit), 100))
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, ts, host_id, host_name, kind, message FROM host_events ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        return [dict(r) for r in rows]

@@ -440,6 +440,39 @@ class HostMonitorService:
         self.store = store
         self.notifier = notifier
         self.cache: List[Dict[str, Any]] = []
+        self._prev_states: Dict[int, Tuple[bool, frozenset]] = {}
+
+    def _record_history_and_events(self, results: List[Dict[str, Any]]) -> None:
+        try:
+            self.store.record_host_samples(results)
+        except Exception as exc:
+            print(f"[host_monitor] history record error: {exc}", flush=True)
+        for h in results:
+            hid = int(h.get("id") or 0)
+            if hid <= 0:
+                continue
+            name = str(h.get("name") or h.get("ip") or f"Host#{hid}")
+            online = bool(h.get("online"))
+            alerts = frozenset(str(a) for a in (h.get("alerts") or []))
+            prev = self._prev_states.get(hid)
+            self._prev_states[hid] = (online, alerts)
+            if prev is None:
+                continue
+            prev_online, prev_alerts = prev
+            try:
+                if prev_online and not online:
+                    self.store.record_host_event(hid, name, "offline", f"{name} 离线 ({h.get('error') or '连接超时'})")
+                elif not prev_online and online:
+                    self.store.record_host_event(hid, name, "online", f"{name} 已恢复在线")
+                elif alerts != prev_alerts:
+                    new_alerts = sorted(alerts - prev_alerts - {"offline"})
+                    cleared = sorted(prev_alerts - alerts - {"offline"})
+                    if new_alerts:
+                        self.store.record_host_event(hid, name, "alert", f"{name} 触发告警: {', '.join(new_alerts)}")
+                    if cleared and not (alerts - {"offline"}):
+                        self.store.record_host_event(hid, name, "recovered", f"{name} 指标恢复正常")
+            except Exception as exc:
+                print(f"[host_monitor] event record error: {exc}", flush=True)
 
     async def refresh_all(self) -> List[Dict[str, Any]]:
         hosts = self.store.list_hosts(include_secret=True)
@@ -450,6 +483,7 @@ class HostMonitorService:
         local_cpu = _local_cpu_pct() if any(h.get("host_type") == "local" for h in hosts) else None
         tasks = [collect_host(h, local_cpu=local_cpu) for h in hosts]
         self.cache = list(await asyncio.gather(*tasks))
+        self._record_history_and_events(self.cache)
         if self.notifier is not None:
             try:
                 await self.notifier.evaluate_hosts(self.cache)

@@ -57,11 +57,25 @@ func TestStatusReporting(t *testing.T) {
 	request("GET", path, "", "", 401)
 	request("PUT", path, `{"interval_minutes":0}`, "", 401)
 	initial := request("GET", path, "", "paired", 200)
-	if initial["interval_minutes"] != float64(60) || initial["supported"] != false || initial["applied_interval_minutes"] != nil {
+	if initial["interval_minutes"] != float64(60) || initial["supported"] != false || initial["applied_interval_minutes"] != nil || initial["quiet_enabled"] != false || initial["low_bat_backoff"] != true {
 		t.Fatal(initial)
 	}
-	for _, raw := range []string{`{}`, `null`, `{"interval_minutes":null}`, `{"interval_minutes":true}`, `{"interval_minutes":"60"}`, `{"interval_minutes":60.5}`, `{"interval_minutes":-1}`, `{"interval_minutes":1}`} {
+	for _, raw := range []string{
+		`{}`, `null`, `{"interval_minutes":null}`, `{"interval_minutes":true}`, `{"interval_minutes":"60"}`,
+		`{"interval_minutes":60.5}`, `{"interval_minutes":-1}`, `{"interval_minutes":1}`,
+		`{"interval_minutes":60,"quiet_start_hour":24}`, `{"interval_minutes":60,"quiet_end_hour":-1}`,
+		`{"interval_minutes":60,"quiet_enabled":true,"quiet_start_hour":7,"quiet_end_hour":7}`,
+	} {
 		request("PUT", path, raw, "paired", 422)
+	}
+	savedPower := request("PUT", path, `{"interval_minutes":60,"quiet_enabled":true,"quiet_start_hour":23,"quiet_end_hour":7,"low_bat_backoff":false}`, "paired", 200)
+	if savedPower["quiet_enabled"] != true || savedPower["quiet_start_hour"] != float64(23) || savedPower["quiet_end_hour"] != float64(7) || savedPower["low_bat_backoff"] != false {
+		t.Fatal("Power-saving config not persisted", savedPower)
+	}
+	// Saving interval only preserves quiet-hours & low-battery settings for older clients.
+	preserved := request("PUT", path, `{"interval_minutes":30}`, "paired", 200)
+	if preserved["quiet_enabled"] != true || preserved["quiet_start_hour"] != float64(23) || preserved["low_bat_backoff"] != false {
+		t.Fatal("Legacy PUT clobbered power-saving config", preserved)
 	}
 	for _, raw := range []string{"0", "15", "30", "60", "120", "360", "1440"} {
 		request("PUT", path, `{"interval_minutes":`+raw+`}`, "paired", 200)
